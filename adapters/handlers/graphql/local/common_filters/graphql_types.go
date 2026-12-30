@@ -70,6 +70,9 @@ var Vector func(prefix string) *graphql.Scalar = func(prefix string) *graphql.Sc
 				if len(multiVector) > 0 {
 					return multiVector
 				}
+				if len(vector) == 0 {
+					return nil
+				}
 				return vector
 			default:
 				return nil

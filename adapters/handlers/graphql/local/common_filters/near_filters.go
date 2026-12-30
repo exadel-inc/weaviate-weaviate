@@ -120,33 +120,35 @@ func vectorPerTargetParseLiteral(valueAST ast.Value) interface{} {
 			key := field.Name.Value
 			switch value := field.Value.(type) {
 			case *ast.ListValue:
-				if len(value.Values) > 0 {
-					switch value.Values[0].(type) {
-					case *ast.ListValue:
-						areMultiVectors, err := valuesAreMultiVectors(value.Values)
-						if err != nil {
-							return nil
-						}
-						if areMultiVectors {
-							r, err := getListOfMultiVectors(value.Values)
-							if err != nil {
-								return nil
-							}
-							result[key] = r
-						} else {
-							r, err := getListOfNormalVectors(value.Values)
-							if err != nil {
-								return nil
-							}
-							result[key] = r
-						}
-					default:
-						normalVector, err := getNormalVector(value.Values)
-						if err != nil {
-							return nil
-						}
-						result[key] = normalVector
+				// an explicitly supplied target must not be silently dropped
+				if len(value.Values) == 0 {
+					return nil
+				}
+				switch value.Values[0].(type) {
+				case *ast.ListValue:
+					areMultiVectors, err := valuesAreMultiVectors(value.Values)
+					if err != nil {
+						return nil
 					}
+					if areMultiVectors {
+						r, err := getListOfMultiVectors(value.Values)
+						if err != nil {
+							return nil
+						}
+						result[key] = r
+					} else {
+						r, err := getListOfNormalVectors(value.Values)
+						if err != nil {
+							return nil
+						}
+						result[key] = r
+					}
+				default:
+					normalVector, err := getNormalVector(value.Values)
+					if err != nil {
+						return nil
+					}
+					result[key] = normalVector
 				}
 			default:
 				return nil
@@ -159,6 +161,9 @@ func vectorPerTargetParseLiteral(valueAST ast.Value) interface{} {
 }
 
 func getNormalVector(values []ast.Value) ([]float32, error) {
+	if len(values) == 0 {
+		return nil, errors.New("vector is empty")
+	}
 	normalVector := make([]float32, len(values))
 	for i, value := range values {
 		vStr, ok := value.GetValue().(string)
