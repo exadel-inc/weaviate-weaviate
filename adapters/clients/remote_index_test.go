@@ -24,6 +24,7 @@ package clients
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -40,6 +41,7 @@ import (
 	"github.com/stretchr/testify/require"
 	clusterapi "github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/shared"
 	"github.com/weaviate/weaviate/entities/aggregation"
+	"github.com/weaviate/weaviate/usecases/objects"
 	"github.com/weaviate/weaviate/usecases/queryadmission"
 	"github.com/weaviate/weaviate/usecases/replica"
 )
@@ -495,4 +497,34 @@ func TestRemoteIndexReadsCarryTheSchemaVersion(t *testing.T) {
 		objects + "/_aggregations":              "7",
 		objects + "/_find":                      "7",
 	}, got)
+}
+
+// TestRemoteIndexMergeObjectIntoDeletedObject pins that the owning node's 404
+// for a merge into a concurrently deleted object comes back as
+// ErrDirtyWriteOfDeletedObject (reported as not found), while other failures
+// do not.
+func TestRemoteIndexMergeObjectIntoDeletedObject(t *testing.T) {
+	t.Parallel()
+
+	id := strfmt.UUID("00000000-0000-4000-8000-000000000001")
+	for _, tt := range []struct {
+		name        string
+		status      int
+		wantDeleted bool
+	}{
+		{name: "not found", status: http.StatusNotFound, wantDeleted: true},
+		{name: "internal error", status: http.StatusInternalServerError},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := newFakeRemoteIndexServer(t, http.MethodPatch, "/indices/C1/shards/S1/objects/"+id.String())
+			fs.doAfter = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tt.status) }
+			ts := fs.server(t)
+			defer ts.Close()
+
+			err := newRemoteIndex(ts.Client()).MergeObject(context.Background(), fs.host, "C1", "S1",
+				objects.MergeDocument{Class: "C1", ID: id}, 0)
+			require.Error(t, err)
+			assert.Equal(t, tt.wantDeleted, errors.As(err, &objects.ErrDirtyWriteOfDeletedObject{}))
+		})
+	}
 }

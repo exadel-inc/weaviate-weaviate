@@ -14,6 +14,7 @@ package clusterapi
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -93,6 +94,42 @@ func TestBackgroundWorkHandlersHonourTheBackgroundMark(t *testing.T) {
 			}), "C1", "S1", "r1", uuids, mock.Anything, false, uint64(1)).Return(replica.SimpleResponse{}).Once()
 			h := NewReplicatedIndices(r, NewNoopAuthHandler(), off, off, logger, on).Indices()
 			serve(t, h, http.MethodDelete, "/replicas/indices/C1/shards/S1/objects"+query, deleteBody)
+		})
+	}
+}
+
+type mergeErrShards struct {
+	shards
+	err error
+}
+
+func (f *mergeErrShards) MergeObject(context.Context, string, string, objects.MergeDocument, uint64) error {
+	return f.err
+}
+
+// TestMergeObjectIntoDeletedObjectIsNotFound pins that a merge into an object
+// deleted concurrently answers 404, so the coordinator reports not found
+// instead of an internal error.
+func TestMergeObjectIntoDeletedObjectIsNotFound(t *testing.T) {
+	body, err := shared.IndicesPayloads.MergeDoc.Marshal(objects.MergeDocument{ID: "a"})
+	require.NoError(t, err)
+	logger, _ := test.NewNullLogger()
+	for _, tt := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{name: "deleted", err: objects.NewErrDirtyWriteOfDeletedObject(errors.New("object not found")), want: http.StatusNotFound},
+		{name: "other failure", err: errors.New("boom"), want: http.StatusInternalServerError},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := NewIndices(&mergeErrShards{err: tt.err}, nil, NewNoopAuthHandler(), func() bool { return false }, logger).Indices()
+			req := httptest.NewRequest(http.MethodPatch, "/indices/C1/shards/S1/objects/a?"+
+				url.Values{replica.SchemaVersionKey: {"1"}}.Encode(), bytes.NewReader(body))
+			shared.IndicesPayloads.MergeDoc.SetContentTypeHeaderReq(req)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			require.Equal(t, tt.want, rec.Code, rec.Body.String())
 		})
 	}
 }
