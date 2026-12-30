@@ -211,6 +211,29 @@ func TestCleanStalePartialReindexState_PreservesClassLevelDeferredFinalize(t *te
 	}
 }
 
+// A sidecar dir the sweep could not remove survives until another sweep, and
+// nothing schedules one unless this sweep reports the failure.
+func TestCleanStalePartialReindexState_ReportsSidecarRemovalFailure(t *testing.T) {
+	ctx := testCtx()
+	className := "CleanupRemoveFail_" + uuid.NewString()[:8]
+	class := newTestClassWithProps(className, []string{"category"})
+	shd, _ := testShardWithSettings(t, ctx, class, enthnsw.UserConfig{Skip: true}, false, false)
+	shard := shd.(*Shard)
+	defer shard.Shutdown(ctx)
+	lsm := shard.pathLSM()
+
+	const stuck = "property_category__roaringset_ingest_1"
+	mkSidecarDir(t, lsm, stuck)
+	stuckPath := filepath.Join(lsm, stuck)
+	// A read-only dir keeps its segment file, so RemoveAll fails.
+	require.NoError(t, os.Chmod(stuckPath, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(stuckPath, 0o755) })
+
+	err := shard.CleanStalePartialReindexState(ctx, "category", "filterable", nil)
+	require.ErrorContains(t, err, stuck)
+	require.True(t, dirExistsAt(t, lsm, stuck), "the fixture must make the removal fail")
+}
+
 // TestCleanStalePartialReindexState_GenCollisionAcrossStrategies pins the
 // bare-gen keying flaw (issue #295): preservation must key on
 // (suffix-base, gen), not the generation int alone.
