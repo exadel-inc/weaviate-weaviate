@@ -796,7 +796,7 @@ func (i *Index) listInactiveShardFiles(shardName string, sd *backup.ShardDescrip
 	// .wal files because Bucket.Shutdown may use flushWAL() instead of flush()
 	// for small memtables (shouldReuseWAL), making the WAL the only data copy.
 	lsmPath := filepath.Join(shardDir, lsmDir)
-	lsmFiles, err := listInactiveLSMFiles(lsmPath, rootPath)
+	lsmFiles, err := listInactiveLSMFiles(lsmPath, rootPath, i.logger)
 	if err != nil {
 		return nil, fmt.Errorf("list lsm files: %w", err)
 	}
@@ -886,8 +886,9 @@ func appendFilesBelow(files []string, dir, rootPath string) ([]string, error) {
 // shard's Bucket.Shutdown may have used flushWAL rather than flush, leaving
 // data only in the WAL, and so is the merged segment of a compaction a crash
 // interrupted, which the next load adopts. Files marked for deletion are left
-// out, a load only deletes them.
-func listInactiveLSMFiles(lsmDir, rootPath string) ([]string, error) {
+// out, a load only deletes them, and so is runtime-reindex residue no
+// migration record names (see [unrecordedReindexResidue]).
+func listInactiveLSMFiles(lsmDir, rootPath string, logger logrus.FieldLogger) ([]string, error) {
 	entries, err := os.ReadDir(lsmDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -895,6 +896,7 @@ func listInactiveLSMFiles(lsmDir, rootPath string) ([]string, error) {
 		}
 		return nil, err
 	}
+	isResidue := unrecordedReindexResidue(lsmDir, logger)
 
 	var files []string
 
@@ -924,7 +926,7 @@ func listInactiveLSMFiles(lsmDir, rootPath string) ([]string, error) {
 			continue
 		}
 
-		if !entry.IsDir() {
+		if !entry.IsDir() || isResidue(entry.Name()) {
 			continue
 		}
 
@@ -953,6 +955,37 @@ func listInactiveLSMFiles(lsmDir, rootPath string) ([]string, error) {
 	}
 
 	return files, nil
+}
+
+// unrecordedReindexResidue reports the property-bucket directories a runtime
+// reindex left behind that no migration record names: superseded backup
+// copies, ingest dirs and displaced (___del) buckets. Nothing loads them, so a
+// backup would only carry extra copies of a property's data, and a restored
+// ___del is never removed. A directory a record names stays, since a load
+// resumes or finalizes from it. With any record unreadable, every directory
+// stays: that record may name any of them.
+func unrecordedReindexResidue(lsmDir string, logger logrus.FieldLogger) func(dir string) bool {
+	records, faults, err := migrationRecordsAt(lsmDir, logger)
+	if err != nil || len(faults) > 0 {
+		return func(string) bool { return false }
+	}
+	named := map[string]bool{}
+	for _, rec := range records {
+		env := rec.toEnvelope()
+		for _, group := range migrationHandleGroups {
+			if !group.namesDirectory {
+				continue
+			}
+			for _, dir := range group.handles(env) {
+				named[dir] = true
+			}
+		}
+	}
+	return func(dir string) bool {
+		residue := migrationHandleIsSidecarShaped(dir) ||
+			(strings.HasPrefix(dir, migrationPropertyBucketPrefix) && strings.HasSuffix(dir, schema.ReplacedBucketDirSuffix))
+		return residue && !named[dir]
+	}
 }
 
 func (i *Index) marshalAliases() ([]byte, error) {
