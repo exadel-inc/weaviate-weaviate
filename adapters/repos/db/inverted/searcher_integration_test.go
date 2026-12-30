@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -1026,4 +1027,128 @@ func TestFilterASCIIFold(t *testing.T) {
 			assert.Len(t, objs, tc.expected)
 		})
 	}
+}
+
+// filterMatchingAllFixture stores 200 objects "element 0" … "element 199" (doc id i holds
+// "element i") in a filterable roaring set bucket, whose key order ("element 0", "element 1",
+// "element 10", "element 100", …) differs from both doc id and sort order.
+func filterMatchingAllFixture(t *testing.T) *Searcher {
+	const (
+		propName   = "inverted-text-roaringset"
+		numObjects = 200
+	)
+	dirName := t.TempDir()
+	logger, _ := test.NewNullLogger()
+
+	store, err := lsmkv.New(dirName, dirName, logger, nil, nil,
+		cyclemanager.NewCallbackGroupNoop(),
+		cyclemanager.NewCallbackGroupNoop(),
+		cyclemanager.NewCallbackGroupNoop())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Shutdown(context.Background())) })
+	require.NoError(t, store.CreateOrLoadBucket(context.Background(), helpers.ObjectsBucketLSM,
+		lsmkv.WithStrategy(lsmkv.StrategyReplace), lsmkv.WithSecondaryIndices(1), lsmkv.WithClassName(className)))
+	require.NoError(t, store.CreateOrLoadBucket(context.Background(),
+		helpers.BucketFromPropNameLSM(propName), lsmkv.WithStrategy(lsmkv.StrategyRoaringSet)))
+
+	objects := store.Bucket(helpers.ObjectsBucketLSM)
+	prop := store.Bucket(helpers.BucketFromPropNameLSM(propName))
+	for docID := range uint64(numObjects) {
+		value := fmt.Sprintf("element %d", docID)
+		obj := storobj.Object{
+			MarshallerVersion: 1,
+			Object: models.Object{
+				ID:         strfmt.UUID(uuid.NewString()),
+				Class:      className,
+				Properties: map[string]interface{}{propName: value},
+			},
+			DocID: docID,
+		}
+		b, err := obj.MarshalBinary()
+		require.NoError(t, err)
+		docIDBytes := make([]byte, 8)
+		binary.LittleEndian.PutUint64(docIDBytes, docID)
+		require.NoError(t, objects.Put([]byte(obj.ID()), b, lsmkv.WithSecondaryKey(0, docIDBytes)))
+		require.NoError(t, prop.RoaringSetAddOne([]byte(value), docID))
+	}
+
+	bitmapFactory := roaringset.NewBitmapFactory(roaringset.NewBitmapBufPoolNoop(), newFakeMaxIDGetter(numObjects-1))
+	return NewSearcher(logger, store, createSchema().GetClass, nil, nil,
+		stopwords.NewProvider(fakeStopwordDetector{}, nil), 2, func() bool { return false }, nil, "",
+		config.DefaultQueryNestedCrossReferenceLimit, bitmapFactory)
+}
+
+func TestObjectsSortedWithMultiRowFilterAndLimit(t *testing.T) {
+	const propName = "inverted-text-roaringset"
+	searcher := filterMatchingAllFixture(t)
+	sortDesc := []filters.Sort{{Path: []string{propName}, Order: "desc"}}
+
+	values := func(t *testing.T, limit int, filter *filters.LocalFilter) []string {
+		objs, err := searcher.Objects(context.Background(), limit, filter, sortDesc,
+			additional.Properties{}, className, []string{propName}, runtime.NewDynamicValue(true))
+		require.NoError(t, err)
+		out := make([]string, len(objs))
+		for i, obj := range objs {
+			out[i] = obj.Properties().(map[string]interface{})[propName].(string)
+		}
+		return out
+	}
+	clause := func(op filters.Operator, value string) *filters.LocalFilter {
+		return &filters.LocalFilter{Root: &filters.Clause{
+			Operator: op,
+			On:       &filters.Path{Class: className, Property: propName},
+			Value:    &filters.Value{Value: value, Type: schema.DataTypeText},
+		}}
+	}
+
+	tests := []struct {
+		name   string
+		filter *filters.LocalFilter
+	}{
+		{name: "Like *", filter: clause(filters.OperatorLike, "*")},
+		{name: "GreaterThanEqual", filter: clause(filters.OperatorGreaterThanEqual, "element 0")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// the filter matches every object, so the result must equal the unfiltered sort
+			require.Equal(t, []string{"element 99", "element 98", "element 97"}, values(t, 3, tc.filter))
+			// the shard asks for offset+limit and slices off the offset: page 2 must continue page 1
+			require.Equal(t, []string{"element 96", "element 95", "element 94"}, values(t, 6, tc.filter)[3:])
+		})
+	}
+}
+
+// TestObjectsUnsortedPagingWithMultiRowFilter pins the unsorted counterpart of
+// TestObjectsSortedWithMultiRowFilterAndLimit, which is still open: the allow list stops at
+// offset+limit matches in index key order and is emitted in doc id order, so paging with
+// offset through a Like-filtered result skips some objects and returns others twice.
+// It fails until a maintainer decides between dropping the early stop and plumbing the offset.
+func TestObjectsUnsortedPagingWithMultiRowFilter(t *testing.T) {
+	const (
+		propName = "inverted-text-roaringset"
+		pageSize = 3
+	)
+	searcher := filterMatchingAllFixture(t)
+	likeAll := &filters.LocalFilter{Root: &filters.Clause{
+		Operator: filters.OperatorLike,
+		On:       &filters.Path{Class: className, Property: propName},
+		Value:    &filters.Value{Value: "*", Type: schema.DataTypeText},
+	}}
+
+	var paged []uint64
+	for offset := 0; offset < 200; offset += pageSize {
+		// the shard asks for offset+limit and slices off the offset
+		objs, err := searcher.Objects(context.Background(), offset+pageSize, likeAll, nil,
+			additional.Properties{}, className, []string{propName}, nil)
+		require.NoError(t, err)
+		for _, obj := range objs[min(offset, len(objs)):] {
+			paged = append(paged, obj.DocID)
+		}
+	}
+
+	expected := make([]uint64, 200)
+	for i := range expected {
+		expected[i] = uint64(i)
+	}
+	require.Equal(t, expected, paged)
 }

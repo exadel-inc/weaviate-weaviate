@@ -167,7 +167,13 @@ func (s *Searcher) Objects(ctx context.Context, limit int,
 ) ([]*storobj.Object, error) {
 	ctx = concurrency.CtxWithBudgetIfAbsent(ctx, concurrency.TimesGOMAXPROCS(2))
 	beforeFilters := time.Now()
-	allowList, err := s.docIDs(ctx, filter, className, limit)
+	// A sort has to see every match: the readers stop at the cap in index key
+	// order, so a capped allow list would sort only an arbitrary prefix.
+	filterLimit := limit
+	if len(sort) > 0 {
+		filterLimit = 0
+	}
+	allowList, err := s.docIDs(ctx, filter, className, filterLimit)
 	if err != nil {
 		return nil, err
 	}
