@@ -6,10 +6,14 @@ on:
     tags:
       - '**'
   pull_request:
+permissions:
+  contents: read
+
 jobs:
   golangci:
     name: golangci
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
@@ -19,12 +23,14 @@ jobs:
   protolint:
     name: protolint
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: yoheimuta/action-protolint@e62319541dc5107df5e3a5010acb8987004d3d25 # v1
   python:
     name: python checks
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: psf/black@d90b523343f036139c25bec90a5f3cc13945b33f # stable
@@ -33,6 +39,7 @@ jobs:
   custom:
     name: custom checks
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Error groups checks

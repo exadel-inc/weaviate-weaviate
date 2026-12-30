@@ -1,0 +1,80 @@
+name: Quality
+
+# Fast code-quality checks: unit tests, protobuf lint and breaking-change
+# check, and generated Swagger code drift. Needs no secrets and no
+# organisation-specific runners.
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    name: unit tests (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: "adapters"
+            test: "--unit-only-adapters"
+          - name: "non-adapters"
+            test: "--unit-only-non-adapters"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: ./.github/actions/setup-go
+      - name: Unit test
+        run: ./test/run.sh ${{ matrix.test }}
+
+  buf-checks:
+    name: buf checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: bufbuild/buf-setup-action@a47c93e0b1648d5651a065437926377d060baa99 # v1.50.0
+        with:
+          github_token: ${{ github.token }}
+      - uses: bufbuild/buf-lint-action@06f9dd823d873146471cfaaf108a993fe00e5325 # v1.1.1
+        with:
+          input: "cluster/proto"
+      - uses: bufbuild/buf-breaking-action@c57b3d842a5c3f3b454756ef65305a50a587c5ba # v1.1.4
+        if: github.event_name == 'pull_request'
+        with:
+          input: "cluster/proto"
+          against: "https://github.com/${{ github.repository }}.git#branch=${{ github.event.pull_request.base.ref }},subdir=cluster/proto"
+
+  swagger:
+    name: swagger
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: ./.github/actions/setup-go
+      - name: Install golangci-lint
+        uses: ./.github/actions/golangci-lint
+        with:
+          install-only: true
+      - name: Run Swagger
+        run: ./tools/gen-code-from-swagger.sh
+      - name: Error on change
+        run: |
+          # check if anything is different
+          CHANGED=$(git status -s | wc -l)
+          if [ "$CHANGED" -gt 0 ]; then
+            echo "Please run ./tools/gen-code-from-swagger.sh script and commit changes:"
+            git status -s
+            exit 1
+          fi
