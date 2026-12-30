@@ -151,7 +151,15 @@ func (h *hnsw) compress(cfg ent.UserConfig) error {
 		h.rqActive.Store(true)
 		released = true
 		h.compressActionLock.Unlock()
-		h.checkAndCompress()
+		err := h.checkAndCompress()
+		// the rq compressor is initialized once; if an earlier attempt failed,
+		// checkAndCompress returns nil and the index stays uncompressed
+		if err == nil && h.cachePrefilled.Load() && !h.compressed.Load() {
+			err = errors.New("rq compressor could not be initialized")
+		}
+		if err != nil {
+			return fmt.Errorf("compressing vectors: %w", err)
+		}
 		return nil
 	}
 	if singleVector {
