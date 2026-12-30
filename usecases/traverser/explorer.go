@@ -235,6 +235,32 @@ func (e *Explorer) getClassKeywordBased(ctx context.Context, params dto.GetParam
 		params.AdditionalProperties.Vector = true
 	}
 
+	// With groupBy, offset and limit count groups, as in the vector search:
+	// search from the first object to the end of the page, group, then page
+	// the groups.
+	groupOffset, groupLimit := params.Pagination.Offset, params.Pagination.Limit
+	if params.GroupBy != nil {
+		if params.Boost != nil && params.Boost.Weight > 0 {
+			// the search already starts at 0; boost cuts to the page end
+			groupOffset, groupLimit = params.Boost.OriginalOffset, params.Boost.OriginalLimit
+			boost := *params.Boost
+			boost.OriginalOffset = 0
+			if groupLimit > 0 {
+				boost.OriginalLimit = groupOffset + groupLimit
+			}
+			params.Boost = &boost
+		} else {
+			totalLimit, err := e.CalculateTotalLimit(params.Pagination)
+			if err != nil {
+				return nil, err
+			}
+			pagination := *params.Pagination
+			pagination.Offset = 0
+			pagination.Limit = totalLimit
+			params.Pagination = &pagination
+		}
+	}
+
 	res, err := e.searcher.Search(ctx, params)
 	if err != nil {
 		var e inverted.MissingIndexError
@@ -255,11 +281,7 @@ func (e *Explorer) getClassKeywordBased(ctx context.Context, params dto.GetParam
 	}
 
 	if params.GroupBy != nil {
-		groupedResults, err := e.groupSearchResults(ctx, res, params.GroupBy)
-		if err != nil {
-			return nil, err
-		}
-		return groupedResults, nil
+		return e.groupAndPaginate(ctx, res, params.GroupBy, groupOffset, groupLimit)
 	}
 	return res, nil
 }

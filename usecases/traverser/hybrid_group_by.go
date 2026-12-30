@@ -131,6 +131,24 @@ func (e *Explorer) groupSearchResults(ctx context.Context, sr search.Results, gr
 	return out, nil
 }
 
+// groupAndPaginate groups the results, then returns the [offset:offset+limit]
+// window of the groups: with groupBy, offset and limit count groups, as in the
+// vector search. The query profile stays on the first returned group.
+func (e *Explorer) groupAndPaginate(ctx context.Context, sr search.Results,
+	groupBy *searchparams.GroupBy, offset, limit int,
+) (search.Results, error) {
+	grouped, err := e.groupSearchResults(ctx, sr, groupBy)
+	if err != nil || len(grouped) == 0 {
+		return grouped, err
+	}
+	queryProfile := grouped[0].AdditionalProperties["queryProfile"]
+	grouped = e.paginateResults(grouped, offset, limit)
+	if len(grouped) > 0 && queryProfile != nil {
+		grouped[0].AdditionalProperties["queryProfile"] = queryProfile
+	}
+	return grouped, nil
+}
+
 // extractGroupByValues extracts string values from various property types for grouping.
 // It handles:
 // - string: returns as single-element slice

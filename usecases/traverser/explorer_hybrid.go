@@ -546,6 +546,10 @@ func (e *Explorer) Hybrid(ctx context.Context, params dto.GetParams) ([]search.R
 	}
 
 	switch {
+	case origParams.GroupBy != nil:
+		// offset and limit count groups, as in the vector search: group from
+		// the first object to the end of the page, then page the groups.
+		out = res[:min(len(res), offset+pageLimit)]
 	case len(res) >= offset+pageLimit:
 		out = res[offset : offset+pageLimit]
 	case len(res) > offset:
@@ -564,11 +568,7 @@ func (e *Explorer) Hybrid(ctx context.Context, params dto.GetParams) ([]search.R
 	}
 
 	if origParams.GroupBy != nil {
-		groupedResults, err := e.groupSearchResults(ctx, out, origParams.GroupBy)
-		if err != nil {
-			return nil, err
-		}
-		return groupedResults, nil
+		return e.groupAndPaginate(ctx, out, origParams.GroupBy, offset, pageLimit)
 	}
 	return out, nil
 }
