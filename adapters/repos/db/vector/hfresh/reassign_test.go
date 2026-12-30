@@ -201,7 +201,7 @@ func TestReassignReenqueuesWhenSelectedPostingDisappears(t *testing.T) {
 
 	requeued, err := tf.Index.appendReassignReplicas(
 		t.Context(),
-		NewVector(vectorID, version, nil),
+		NewVector(vectorID, version.Increment(), nil),
 		replicas,
 	)
 	require.NoError(t, err)
@@ -323,4 +323,34 @@ func TestReassignMuveraVectorNotFound(t *testing.T) {
 	err = tf.Index.doReassign(t.Context(), op)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "failed to get vector by index ID")
+}
+
+// A reassign that dies between bumping the version and placing the new copy
+// must not leave the vector without a live copy.
+func TestReassignAppendFailureKeepsVectorVisible(t *testing.T) {
+	tf := createHFreshIndex(t)
+
+	vector := []float32{1.0, 0.0, 0.0, 0.0}
+	vectorID := uint64(1000)
+	addVectorToIndex(t, &tf, vectorID, vector)
+
+	before, err := tf.Index.VersionMap.Get(t.Context(), vectorID)
+	require.NoError(t, err)
+
+	// fault injection: every posting append fails
+	postings := tf.Index.PostingStore.bucket
+	tf.Index.PostingStore.bucket = bucketRef{}
+
+	require.True(t, tf.Index.taskQueue.reassignList.TryAdd(vectorID))
+	err = tf.Index.doReassign(t.Context(), reassignOperation{PostingID: 4242, VectorID: vectorID})
+	require.Error(t, err)
+	tf.Index.PostingStore.bucket = postings
+
+	after, err := tf.Index.VersionMap.Get(t.Context(), vectorID)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+
+	ids, _, err := tf.Index.SearchByVector(t.Context(), vector, 1, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, []uint64{vectorID}, ids)
 }
