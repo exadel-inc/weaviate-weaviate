@@ -312,9 +312,9 @@ func (l *LazyLoadShard) load(ctx context.Context, opts loadOpts) (*Shard, bool, 
 		l.shardOpts.bitmapBufPool, monitoring.ShardRegistrationLazy)
 	if err != nil {
 		l.shardOpts.promMetrics.FailLoadingShard()
-		msg := fmt.Sprintf("Unable to load shard %s: %v", l.shardOpts.name, err)
-		l.shardOpts.index.logger.WithField("error", "shard_load").WithError(err).Error(msg)
-		return nil, false, errors.New(msg)
+		l.shardOpts.index.logger.WithField("error", "shard_load").WithError(err).
+			Errorf("Unable to load shard %s: %v", l.shardOpts.name, err)
+		return nil, false, fmt.Errorf("unable to load shard %s: %w", l.shardOpts.name, err)
 	}
 
 	if l.idleUnloaded.Load() {
