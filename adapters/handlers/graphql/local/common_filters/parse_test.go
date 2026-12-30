@@ -12,6 +12,7 @@
 package common_filters
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/tailor-platform/graphql/gqlerrors"
@@ -370,6 +371,77 @@ func TestExtractNearVector(t *testing.T) {
 		query := `{ SomeAction(nearVector: {vector: [1, 2, 3], distance: 0.4, certainty: 0.7})}`
 		resolver := newMockResolver(t, mockParams{reportNearVector: true})
 		resolver.AssertFailToResolve(t, query)
+	})
+
+	t.Run("with vectorPerTarget and explicit target order", func(t *testing.T) {
+		t.Parallel()
+
+		query := `{ SomeAction(nearVector: {
+			vectorPerTarget: {title: [1, 0], content: [[0, 1], [1, 1]]}
+			targetVectors: ["title", "content", "content"]
+		})}`
+		expectedparams := searchparams.NearVector{
+			Vectors:       []models.Vector{[]float32{1, 0}, []float32{0, 1}, []float32{1, 1}},
+			TargetVectors: []string{"title", "content", "content"},
+		}
+
+		resolver := newMockResolver(t, mockParams{reportNearVector: true})
+
+		resolver.On("ReportNearVector", expectedparams).
+			Return(test_helper.EmptyList(), nil).Once()
+
+		resolver.AssertResolve(t, query)
+	})
+
+	t.Run("with an empty vector", func(t *testing.T) {
+		t.Parallel()
+
+		perTargetErr := "Argument \"nearVector\" has invalid value {vectorPerTarget: %s}.\n" +
+			"In field \"vectorPerTarget\": Expected type \"VectorPerTarget\", found %s."
+		for _, tt := range []struct {
+			name        string
+			field       string
+			arg         string
+			expectedErr string
+		}{
+			{
+				name:        "mixed valid and empty target",
+				field:       "vectorPerTarget",
+				arg:         `{title: [1, 0], content: []}`,
+				expectedErr: perTargetErr,
+			},
+			{
+				name:        "only an empty target",
+				field:       "vectorPerTarget",
+				arg:         `{content: []}`,
+				expectedErr: perTargetErr,
+			},
+			{
+				name:        "empty vector in a list of vectors",
+				field:       "vectorPerTarget",
+				arg:         `{title: [[1, 0], []]}`,
+				expectedErr: perTargetErr,
+			},
+			{
+				name:        "empty vector in a multi-vector",
+				field:       "vectorPerTarget",
+				arg:         `{title: [[[1, 0]], [[]]]}`,
+				expectedErr: perTargetErr,
+			},
+			{
+				name:  "direct empty vector",
+				field: "vector",
+				arg:   `[]`,
+				expectedErr: "Argument \"nearVector\" has invalid value {vector: %s}.\n" +
+					"In field \"vector\": Expected type \"GetSomeActionNearVectorVectorScalar\", found %s.",
+			},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				query := fmt.Sprintf(`{ SomeAction(nearVector: {%s: %s})}`, tt.field, tt.arg)
+				resolver := newMockResolver(t, mockParams{reportNearVector: true})
+				resolver.AssertFailToResolve(t, query, fmt.Sprintf(tt.expectedErr, tt.arg, tt.arg))
+			})
+		}
 	})
 }
 
