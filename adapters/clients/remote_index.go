@@ -329,6 +329,12 @@ func (c *RemoteIndex) MergeObject(ctx context.Context, hostName, indexName,
 	}
 
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		// the object was deleted concurrently, after the caller's pre-read
+		body, _ := io.ReadAll(res.Body)
+		return objects.NewErrDirtyWriteOfDeletedObject(errors.Errorf(
+			"unexpected status code %d (%s)", res.StatusCode, body))
+	}
 	if res.StatusCode != http.StatusNoContent {
 		body, _ := io.ReadAll(res.Body)
 		return errors.Errorf("unexpected status code %d (%s)", res.StatusCode,

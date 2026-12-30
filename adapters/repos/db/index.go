@@ -4373,7 +4373,7 @@ func (i *Index) mergeObject(ctx context.Context, merge objects.MergeDocument,
 		func(shard ShardLike) error {
 			i.backupLock.RLock(shardName)
 			defer i.backupLock.RUnlock(shardName)
-			if err := shard.MergeObject(ctx, merge); err != nil {
+			if err := mergeErr(shard.MergeObject(ctx, merge)); err != nil {
 				return fmt.Errorf("update local object: shard=%q: %w", shardName, err)
 			}
 
@@ -4394,8 +4394,18 @@ func (i *Index) IncomingMergeObject(ctx context.Context, shardName string,
 	defer i.backupLock.RUnlock(shardName)
 
 	return i.withShardForWrite(ctx, shardName, func(shard shardWriter) error {
-		return shard.MergeObject(ctx, mergeDoc)
+		return mergeErr(shard.MergeObject(ctx, mergeDoc))
 	})
+}
+
+// mergeErr marks a merge into an object deleted after the caller's pre-read
+// (a concurrent delete) as ErrDirtyWriteOfDeletedObject, which callers
+// report as not found rather than as an internal error.
+func mergeErr(err error) error {
+	if errors.Is(err, errObjectNotFound) {
+		return objects.NewErrDirtyWriteOfDeletedObject(err)
+	}
+	return err
 }
 
 func (i *Index) aggregate(ctx context.Context, replProps *additional.ReplicationProperties,

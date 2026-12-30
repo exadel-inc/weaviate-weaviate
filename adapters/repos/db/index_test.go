@@ -62,6 +62,7 @@ import (
 	clusterMocks "github.com/weaviate/weaviate/usecases/cluster/mocks"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/monitoring"
+	"github.com/weaviate/weaviate/usecases/objects"
 	"github.com/weaviate/weaviate/usecases/replica"
 	replicaerrors "github.com/weaviate/weaviate/usecases/replica/errors"
 	schemaUC "github.com/weaviate/weaviate/usecases/schema"
@@ -1316,5 +1317,45 @@ func TestIndex_SearchFanOutSharesContainsHashes(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestIndex_MergeIntoDeletedObject pins that a merge whose object was deleted
+// after the caller's pre-read (a concurrent DELETE) reports
+// ErrDirtyWriteOfDeletedObject, which the REST layer maps to 404, on the
+// non-replicated local and incoming paths, just as the replicated path does.
+func TestIndex_MergeIntoDeletedObject(t *testing.T) {
+	className := "MergeIntoDeleted"
+	id := strfmt.UUID("00000000-0000-4000-8000-000000000001")
+
+	tests := []struct {
+		name  string
+		merge func(t *testing.T, idx *Index, shard *Shard) error
+	}{
+		{
+			name: "local",
+			merge: func(t *testing.T, idx *Index, _ *Shard) error {
+				return idx.mergeObject(t.Context(),
+					objects.MergeDocument{Class: className, ID: id}, nil, "", 0)
+			},
+		},
+		{
+			name: "incoming",
+			merge: func(t *testing.T, idx *Index, shard *Shard) error {
+				return idx.IncomingMergeObject(t.Context(), shard.name,
+					objects.MergeDocument{Class: className, ID: id}, 0)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			idx, shard := refCountTestIndex(t, className)
+			putTestObject(t, shard, className, id.String())
+			require.NoError(t, idx.deleteObject(t.Context(), id, time.Now(), nil, "", 0))
+
+			err := tt.merge(t, idx, shard)
+			require.ErrorAs(t, err, &objects.ErrDirtyWriteOfDeletedObject{})
+		})
 	}
 }
