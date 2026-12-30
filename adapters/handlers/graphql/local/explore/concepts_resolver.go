@@ -112,6 +112,9 @@ func (r *resolver) resolveExplore(p graphql.ResolveParams) (interface{}, error) 
 	}
 
 	if param, ok := p.Args["offset"]; ok {
+		if param.(int) < 0 {
+			return nil, fmt.Errorf("offset must not be negative, got %d", param)
+		}
 		params.Offset = param.(int)
 	}
 

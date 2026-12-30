@@ -699,6 +699,13 @@ func Test_ExploreWithNoModules(t *testing.T) {
 	})
 }
 
+func Test_ExploreWithNegativeOffset(t *testing.T) {
+	resolver := newMockResolver()
+	res := resolver.Resolve(`{ Explore(nearVector: {vector: [0, 1, 0.8]}, offset: -1, limit: 2) { beacon } }`)
+	require.Len(t, res.Errors, 1)
+	assert.Contains(t, res.Errors[0].Message, "offset must not be negative")
+}
+
 func (tests testCases) AssertExtraction(t *testing.T, resolver *mockResolver) {
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
