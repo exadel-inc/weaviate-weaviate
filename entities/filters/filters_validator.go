@@ -111,6 +111,17 @@ func validateClause(authorizedGetClass func(string) (*models.Class, error), cw *
 		return validateNestedProp(prop, propName, isPropLengthFilter, cw)
 	}
 
+	// These types are kept out of the inverted index, so no null or length
+	// state is ever recorded for them: such a filter would silently match nothing.
+	if cw.getOperator() == OperatorIsNull || isPropLengthFilter {
+		switch dt := schema.DataType(prop.DataType[0]); dt {
+		case schema.DataTypeGeoCoordinates, schema.DataTypePhoneNumber, schema.DataTypeBlob, schema.DataTypeBlobHash:
+			return errors.Errorf("property %q of type %q does not support null or property length filtering",
+				propName, dt)
+		default:
+		}
+	}
+
 	if cw.getOperator() == OperatorIsNull {
 		if !cw.isType(schema.DataTypeBoolean) {
 			return errors.Errorf("operator IsNull requires a booleanValue, got %v instead",

@@ -39,6 +39,7 @@ func TestValidateIsNullOperator(t *testing.T) {
 	tests := []struct {
 		name       string
 		schemaType schema.DataType
+		property   string
 		valid      bool
 	}{
 		{
@@ -56,14 +57,30 @@ func TestValidateIsNullOperator(t *testing.T) {
 			schemaType: schema.DataTypeText,
 			valid:      false,
 		},
+		{
+			name:       "Unsupported property type (geoCoordinates)",
+			schemaType: schema.DataTypeBoolean,
+			property:   "location",
+			valid:      false,
+		},
+		{
+			name:       "Unsupported property type (phoneNumber)",
+			schemaType: schema.DataTypeBoolean,
+			property:   "phone",
+			valid:      false,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			property := tt.property
+			if property == "" {
+				property = "horsepower"
+			}
 			cl := Clause{
 				Operator: OperatorIsNull,
 				Value:    &Value{Value: true, Type: tt.schemaType},
-				On:       &Path{Class: "Car", Property: "horsepower"},
+				On:       &Path{Class: "Car", Property: schema.PropertyName(property)},
 			}
 
 			f := &fakeFinder{}
@@ -74,6 +91,8 @@ func TestValidateIsNullOperator(t *testing.T) {
 						{Name: "modelName", DataType: schema.DataTypeText.PropString(), Tokenization: models.PropertyTokenizationWhitespace},
 						{Name: "manufacturerName", DataType: schema.DataTypeText.PropString(), Tokenization: models.PropertyTokenizationWhitespace},
 						{Name: "horsepower", DataType: []string{"int"}},
+						{Name: "location", DataType: schema.DataTypeGeoCoordinates.PropString()},
+						{Name: "phone", DataType: schema.DataTypePhoneNumber.PropString()},
 					},
 				},
 			)
@@ -91,6 +110,7 @@ func TestValidatePropertyLength(t *testing.T) {
 	tests := []struct {
 		name       string
 		schemaType schema.DataType
+		property   string
 		valid      bool
 		operator   Operator
 		value      int
@@ -130,14 +150,26 @@ func TestValidatePropertyLength(t *testing.T) {
 			operator:   OperatorEqual,
 			value:      -5,
 		},
+		{
+			name:       "Unsupported property type (geoCoordinates)",
+			schemaType: schema.DataTypeInt,
+			property:   "location",
+			valid:      false,
+			operator:   OperatorEqual,
+			value:      0,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			property := tt.property
+			if property == "" {
+				property = "horsepower"
+			}
 			cl := Clause{
 				Operator: OperatorEqual,
 				Value:    &Value{Value: tt.value, Type: tt.schemaType},
-				On:       &Path{Class: "Car", Property: "len(horsepower)"},
+				On:       &Path{Class: "Car", Property: schema.PropertyName("len(" + property + ")")},
 			}
 
 			f := &fakeFinder{}
@@ -146,6 +178,7 @@ func TestValidatePropertyLength(t *testing.T) {
 					Class: "Car",
 					Properties: []*models.Property{
 						{Name: "horsepower", DataType: []string{"int"}},
+						{Name: "location", DataType: schema.DataTypeGeoCoordinates.PropString()},
 					},
 				},
 			)
