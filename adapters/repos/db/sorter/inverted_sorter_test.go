@@ -36,6 +36,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	lsmtesting "github.com/weaviate/weaviate/adapters/repos/db/lsmkv/testinghelpers"
+	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/filters"
@@ -147,8 +148,13 @@ func newSortTestStore(t testing.TB, ctx context.Context, dirName string, logger 
 	require.NoError(t, store.CreateOrLoadBucket(ctx, helpers.ObjectsBucketLSM,
 		append([]lsmkv.BucketOption{lsmkv.WithStrategy(lsmkv.StrategyReplace)}, objectsOpts...)...))
 	for _, propName := range []string{"int", "int2", "number", "date"} {
-		require.NoError(t, store.CreateOrLoadBucket(ctx, helpers.BucketFromPropNameLSM(propName),
-			lsmkv.WithStrategy(lsmkv.StrategyRoaringSet)))
+		for _, bucketName := range []string{
+			helpers.BucketFromPropNameLSM(propName), helpers.BucketFromPropNameNullLSM(propName),
+		} {
+			require.NoError(t, store.CreateOrLoadBucket(ctx, bucketName,
+				lsmkv.WithStrategy(lsmkv.StrategyRoaringSet),
+				lsmkv.WithBitmapBufPool(roaringset.NewBitmapBufPoolNoop())))
+		}
 	}
 	return store
 }
@@ -469,6 +475,10 @@ func putSortRow(t testing.TB, store *lsmkv.Store, r sortRow) {
 	for propName, key := range sortRowIndexKeys(t, r) {
 		require.NoError(t, store.Bucket(helpers.BucketFromPropNameLSM(propName)).RoaringSetAddOne(key, r.docID))
 	}
+	if r.int == nil {
+		require.NoError(t, store.Bucket(helpers.BucketFromPropNameNullLSM("int")).
+			RoaringSetAddOne([]byte{uint8(filters.InternalNullState)}, r.docID))
+	}
 }
 
 func sortRowIndexKeys(t testing.TB, r sortRow) map[string][]byte {
@@ -491,6 +501,7 @@ func flushSortBuckets(t testing.TB, store *lsmkv.Store) {
 	require.NoError(t, store.Bucket(helpers.ObjectsBucketLSM).FlushAndSwitch())
 	for _, propName := range []string{"int", "int2", "number", "date"} {
 		require.NoError(t, store.Bucket(helpers.BucketFromPropNameLSM(propName)).FlushAndSwitch())
+		require.NoError(t, store.Bucket(helpers.BucketFromPropNameNullLSM(propName)).FlushAndSwitch())
 	}
 }
 
@@ -533,13 +544,18 @@ func TestLSMSorterMultiPropertyCandidatesMatchObjectsPath(t *testing.T) {
 		fallsBack  bool
 	}{
 		{
-			name: "asc first, missing first value omitted", rows: sortRows(100, missingEvery4th),
+			// the 25 objects without a value rank first
+			name: "asc first, missing first value ranks first", rows: sortRows(100, missingEvery4th),
+			sort: sort2("int", "asc", "text", "desc"), limit: 30, flush: true,
+		},
+		{
+			name: "asc first, limit within the missing first values", rows: sortRows(100, missingEvery4th),
 			sort: sort2("int", "asc", "text", "desc"), limit: 10,
 		},
 		{
 			// the limit reaches past the 75 objects with a value
-			name: "desc first, missing first value omitted", rows: sortRows(100, missingEvery4th),
-			sort: sort2("int", "desc", "text", "desc"), limit: 90,
+			name: "desc first, missing first value ranks last", rows: sortRows(100, missingEvery4th),
+			sort: sort2("int", "desc", "text", "desc"), limit: 90, flush: true,
 		},
 		{
 			name: "unfiltered, every object ties", rows: sortRows(100, sameFirst),
@@ -570,19 +586,11 @@ func TestLSMSorterMultiPropertyCandidatesMatchObjectsPath(t *testing.T) {
 				flushSortBuckets(t, store)
 			}
 
-			// objects without a first value have no index entry, so the candidate
-			// path omits them
-			var withFirst []uint64
-			for _, r := range tc.rows {
-				if r.int != nil {
-					withFirst = append(withFirst, r.docID)
-				}
-			}
-			ids, expectedIDs := everyNth(tc.rows, 1), helpers.NewAllowList(withFirst...)
+			ids := everyNth(tc.rows, 1)
 			if tc.unfiltered {
-				ids, expectedIDs = nil, nil
+				ids = nil
 			}
-			expected := sortByObjects(t, s, tc.limit, tc.sort, expectedIDs)
+			expected := sortByObjects(t, s, tc.limit, tc.sort, ids)
 			require.NotEmpty(t, expected)
 
 			ctx := helpers.InitSlowQueryDetails(context.Background())
@@ -593,6 +601,163 @@ func TestLSMSorterMultiPropertyCandidatesMatchObjectsPath(t *testing.T) {
 			fallback := strings.Contains(fmt.Sprint(helpers.ExtractSlowQueryDetails(ctx)["sort_query_planner"]),
 				"sort candidates, sorting from objects bucket")
 			assert.Equal(t, tc.fallsBack, fallback)
+		})
+	}
+}
+
+// Objects with no value for the sort property rank below every value, so a
+// single-property inverted sort returns them first ascending and last
+// descending, like the objects path, once the data is on disk.
+func TestLSMSorterSortsNullsThroughInvertedIndex(t *testing.T) {
+	everyOtherNull := func(i int) sortRow {
+		r := groupedRow(3)(i)
+		if i%2 == 1 {
+			r.int = nil
+		}
+		return r
+	}
+	rows := sortRows(1000, everyOtherNull)
+	// the paths break ties in different orders, so compare the values in order
+	// and check each ID is returned once
+	assertSameOrder := func(t *testing.T, expected, actual []uint64) {
+		values := func(ids []uint64) []string {
+			out := make([]string, len(ids))
+			for i, id := range ids {
+				out[i] = "null"
+				if v := rows[id].int; v != nil {
+					out[i] = fmt.Sprint(*v)
+				}
+			}
+			return out
+		}
+		assert.Equal(t, values(expected), values(actual))
+		assert.Len(t, slices.Compact(slices.Sorted(slices.Values(actual))), len(actual))
+	}
+
+	tests := []struct {
+		name  string
+		order string
+		limit int
+		ids   helpers.AllowList
+	}{
+		{name: "asc, every object", order: "asc", limit: 1000},
+		{name: "desc, every object", order: "desc", limit: 1000},
+		{name: "asc, limit within the nulls", order: "asc", limit: 10},
+		{name: "desc, limit reaching into the nulls", order: "desc", limit: 510},
+		{name: "asc, filtered", order: "asc", limit: 400, ids: everyNth(rows, 3)},
+		{name: "desc, filtered", order: "desc", limit: 300, ids: everyNth(rows, 3)},
+	}
+	for _, flush := range []bool{false, true} {
+		s, store := newCandidateTestSorter(t)
+		for _, r := range rows {
+			putSortRow(t, store, r)
+		}
+		if flush {
+			flushSortBuckets(t, store)
+		}
+		for _, tc := range tests {
+			t.Run(fmt.Sprintf("%s, flush %t", tc.name, flush), func(t *testing.T) {
+				sort := sort1("int", tc.order)
+				expected := sortByObjects(t, s, tc.limit, sort, tc.ids)
+
+				is := NewInvertedSorter(newTestSortIndexReader(t, store, "int"), s.dataTypesHelper)
+				actual, err := is.SortDocIDs(context.Background(), tc.limit, sort[0], tc.ids)
+				require.NoError(t, err)
+				assertSameOrder(t, expected, actual)
+
+				actual, err = s.SortDocIDs(context.Background(), tc.limit, sort, tc.ids)
+				require.NoError(t, err)
+				assertSameOrder(t, expected, actual)
+			})
+		}
+	}
+
+	t.Run("planner picks the inverted index", func(t *testing.T) {
+		s, store := newCandidateTestSorter(t)
+		for _, r := range rows {
+			putSortRow(t, store, r)
+		}
+		flushSortBuckets(t, store)
+		ctx := helpers.InitSlowQueryDetails(context.Background())
+		actual, err := s.Sort(ctx, 600, sort1("int", "asc"))
+		require.NoError(t, err)
+		assertSameOrder(t, sortByObjects(t, s, 600, sort1("int", "asc"), nil), actual)
+		assert.Contains(t, fmt.Sprint(helpers.ExtractSlowQueryDetails(ctx)["sort_query_planner"]),
+			"START EXECUTING with inverted index strategy")
+	})
+}
+
+// Without a null state index the inverted index cannot tell which objects have
+// no value, so the sort reads the objects bucket.
+func TestLSMSorterSortsFromObjectsWithoutNullIndex(t *testing.T) {
+	s, store := newCandidateTestSorter(t)
+	rows := sortRows(1000, func(i int) sortRow {
+		r := groupedRow(3)(i)
+		if i%2 == 1 {
+			r.int = nil
+		}
+		return r
+	})
+	for _, r := range rows {
+		putSortRow(t, store, r)
+	}
+	flushSortBuckets(t, store)
+	require.NoError(t, store.ShutdownBucket(context.Background(), helpers.BucketFromPropNameNullLSM("int")))
+
+	for _, sort := range [][]filters.Sort{sort1("int", "asc"), sort1("int", "desc"), sort2("int", "asc", "text", "desc")} {
+		t.Run(fmt.Sprint(sort), func(t *testing.T) {
+			expected := sortByObjects(t, s, 600, sort, nil)
+			require.Len(t, expected, 600)
+
+			ctx := helpers.InitSlowQueryDetails(context.Background())
+			actual, err := s.Sort(ctx, 600, sort)
+			require.NoError(t, err)
+			assert.Equal(t, expected, actual)
+			assert.Contains(t, fmt.Sprint(helpers.ExtractSlowQueryDetails(ctx)["sort_query_planner"]),
+				"START EXECUTING with objects bucket strategy")
+
+			// a null state index dropped after planning falls back too
+			actual, err = s.sortInverted(context.Background(), 600, sort, nil,
+				newTestSortIndexReader(t, store, "int"))
+			require.NoError(t, err)
+			assert.Equal(t, expected, actual)
+		})
+	}
+}
+
+// A write during the walk may leave an ID in both the null state and the
+// value index. The walk must return it once.
+func TestInvertedSorterReturnsIDInBothIndexesOnce(t *testing.T) {
+	s, store := newCandidateTestSorter(t)
+	rows := sortRows(10, func(i int) sortRow {
+		r := groupedRow(1)(i)
+		if i < 3 {
+			r.int = nil
+		}
+		return r
+	})
+	for _, r := range rows {
+		putSortRow(t, store, r)
+	}
+	// docID 5 also reads as null
+	require.NoError(t, store.Bucket(helpers.BucketFromPropNameNullLSM("int")).
+		RoaringSetAddOne([]byte{uint8(filters.InternalNullState)}, 5))
+
+	tests := []struct {
+		order string
+		ids   helpers.AllowList
+		want  []uint64
+	}{
+		{order: "asc", want: []uint64{0, 1, 2, 5, 3, 4, 6, 7, 8, 9}},
+		{order: "desc", want: []uint64{9, 8, 7, 6, 5, 4, 3, 0, 1, 2}},
+		{order: "desc", ids: helpers.NewAllowList(0, 5, 9), want: []uint64{9, 5, 0}},
+	}
+	for _, tc := range tests {
+		t.Run(fmt.Sprintf("%s, filtered %t", tc.order, tc.ids != nil), func(t *testing.T) {
+			is := NewInvertedSorter(newTestSortIndexReader(t, store, "int"), s.dataTypesHelper)
+			actual, err := is.SortDocIDs(context.Background(), 20, sort1("int", tc.order)[0], tc.ids)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, actual)
 		})
 	}
 }

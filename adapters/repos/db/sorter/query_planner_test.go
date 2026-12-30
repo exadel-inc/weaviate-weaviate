@@ -39,6 +39,7 @@ func TestQueryPlanner(t *testing.T) {
 		shouldChooseInverted bool
 		disabled             bool
 		unsupportedType      bool
+		noNullIndex          string // property created without a null state index
 	}
 
 	testCases := []testCase{
@@ -126,6 +127,16 @@ func TestQueryPlanner(t *testing.T) {
 			limit:                100,
 			sort:                 sort2("int", "desc", "text", "asc"),
 			shouldChooseInverted: true,
+		},
+		{
+			// without it the inverted index cannot return objects without a value
+			name:                 "single sort arg, cheaper than objects bucket, but no null state index",
+			objectCount:          50,
+			matchCount:           14,
+			limit:                10,
+			sort:                 sort1("int", "asc"),
+			noNullIndex:          "int",
+			shouldChooseInverted: false,
 		},
 		{
 			name:                 "single sort arg, cheaper than objects bucket",
@@ -257,6 +268,11 @@ func TestQueryPlanner(t *testing.T) {
 				err = store.CreateOrLoadBucket(ctx, helpers.BucketFromPropNameLSM(propName),
 					lsmkv.WithStrategy(lsmkv.StrategyRoaringSet))
 				require.Nil(t, err)
+				if propName != tc.noNullIndex {
+					err = store.CreateOrLoadBucket(ctx, helpers.BucketFromPropNameNullLSM(propName),
+						lsmkv.WithStrategy(lsmkv.StrategyRoaringSet))
+					require.Nil(t, err)
+				}
 			}
 
 			require.Nil(t, objectsB.FlushAndSwitch())

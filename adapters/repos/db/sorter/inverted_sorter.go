@@ -56,6 +56,8 @@ type sortIndexReader struct {
 	bucket  *lsmkv.Bucket
 	release func()
 	rs      lsmkv.CursorRoaringSet
+	// nullIDs holds the IDs with no value for prop once read
+	nullIDs *sroar.Bitmap
 }
 
 func newSortIndexReader(ctx context.Context, store *lsmkv.Store, prop string) *sortIndexReader {
@@ -106,6 +108,29 @@ func (c *sortIndexReader) quantileKeys(q int) ([][]byte, error) {
 	return bucket.QuantileKeys(q), nil
 }
 
+// nulls returns the IDs with no value for prop from its null state index,
+// read on the first call. Without that index it fails with
+// lsmkv.ErrBucketNotFound, since the value index alone cannot tell which IDs
+// it lacks.
+func (c *sortIndexReader) nulls() (*sroar.Bitmap, error) {
+	if c.nullIDs != nil {
+		return c.nullIDs, nil
+	}
+	bucketName := helpers.BucketFromPropNameNullLSM(c.prop)
+	bucket, release := c.store.AcquireBucketForRead(bucketName)
+	if bucket == nil {
+		return nil, fmt.Errorf("bucket %q: %w", bucketName, lsmkv.ErrBucketNotFound)
+	}
+	defer release()
+	bm, releaseBm, err := bucket.RoaringSetGet(c.ctx, []byte{uint8(filters.InternalNullState)})
+	if err != nil {
+		return nil, fmt.Errorf("read null IDs of %s: %w", c.prop, err)
+	}
+	defer releaseBm()
+	c.nullIDs = bm.Clone()
+	return c.nullIDs, nil
+}
+
 // Close closes the cursor and releases the bucket pin, whichever were taken.
 func (c *sortIndexReader) Close() {
 	if c.rs != nil {
@@ -128,8 +153,9 @@ func (c *sortIndexReader) Close() {
 //   - The *first* ORDER-BY key is filterable (hence indexed) **and** uses a
 //     byte-order-preserving encoding (date, int, number).
 //
-// It orders by that one key, docID ascending within a tie. lsmSorter orders
-// further keys from the IDs Candidates returns.
+// It orders by that one key, docID ascending within a tie, and ranks the IDs
+// with no value, read from the null state index, below every value. lsmSorter
+// orders further keys from the IDs Candidates returns.
 //
 // No locks are taken; the sorter assumes the underlying lsmkv.Store provides
 // its usual read-concurrency guarantees.
@@ -168,9 +194,9 @@ func (is *invertedSorter) SortDocIDs(
 }
 
 // Candidates returns the IDs in ids that rank within limit by first alone plus
-// those tying with the last, which hold the top limit of any longer sort. It
-// omits IDs with no value for first and fails with errTooManyCandidates past
-// maxIDs.
+// those tying with the last, which hold the top limit of any longer sort. IDs
+// with no value for first tie with each other below every value. It fails
+// with errTooManyCandidates past maxIDs.
 func (is *invertedSorter) Candidates(ctx context.Context, limit int, first filters.Sort,
 	ids helpers.AllowList, maxIDs int,
 ) ([]uint64, error) {
@@ -196,22 +222,27 @@ func (is *invertedSorter) walk(
 	if err != nil {
 		return nil, err
 	}
+	nulls, err := is.reader.nulls()
+	if err != nil {
+		return nil, err
+	}
 
 	switch orders[0] {
 	case "asc", "":
-		return is.sortRoaringSetASC(ctx, cursor, limit, ids, mode)
+		return is.sortRoaringSetASC(ctx, cursor, limit, ids, nulls, mode)
 	case "desc":
-		return is.sortRoaringSetDESC(ctx, cursor, limit, ids, mode)
+		return is.sortRoaringSetDESC(ctx, cursor, limit, ids, nulls, mode)
 	default:
 		return nil, fmt.Errorf("unsupported sort order %s", orders[0])
 	}
 }
 
 // sortRoaringSetASC walks the roaring set bucket in ascending order, i.e. the
-// fast path. It exits as soon as the limit is reached, or with mode.keepTies
-// at the end of the row that reaches it.
+// fast path, after the row of nulls, which ranks lowest. It exits as soon as
+// the limit is reached, or with mode.keepTies at the end of the row that
+// reaches it.
 func (is *invertedSorter) sortRoaringSetASC(ctx context.Context, cursor lsmkv.CursorRoaringSet,
-	limit int, ids helpers.AllowList, mode walkMode,
+	limit int, ids helpers.AllowList, nulls *sroar.Bitmap, mode walkMode,
 ) ([]uint64, error) {
 	startTime := time.Now()
 
@@ -219,33 +250,47 @@ func (is *invertedSorter) sortRoaringSetASC(ctx context.Context, cursor lsmkv.Cu
 	rowsEvaluated := 0
 	defer is.annotateASC(ctx, &rowsEvaluated, &foundIDs, startTime)
 
-	for k, v := cursor.First(); k != nil; k, v = cursor.Next() {
+	// addRow reports whether the walk is complete after row v
+	addRow := func(v *sroar.Bitmap) (bool, error) {
 		rowsEvaluated++
 		card := v.GetCardinality()
 		// unfiltered, card is the row's match count, so a large tie row fails
 		// before its IDs are copied
 		if ids == nil && len(foundIDs)+card > mode.maxIDs {
-			return nil, errTooManyCandidates
+			return true, errTooManyCandidates
 		}
 
 		idsFoundInRow, earlyExit := is.extractDocIDsFromBitmap(ctx, limit, ids, v, card, len(foundIDs), mode.keepTies)
-		if earlyExit {
-			foundIDs = append(foundIDs, idsFoundInRow...)
-			return foundIDs, nil
-		}
-
 		foundIDs = append(foundIDs, idsFoundInRow...)
+		if earlyExit {
+			return true, nil
+		}
 		if len(foundIDs) > mode.maxIDs {
-			return nil, errTooManyCandidates
+			return true, errTooManyCandidates
 		}
 		if len(foundIDs) >= limit {
 			if !mode.keepTies {
 				foundIDs = foundIDs[:limit]
 			}
-			break
+			return true, nil
 		}
+		return false, nil
 	}
 
+	done, err := false, error(nil)
+	if !nulls.IsEmpty() {
+		done, err = addRow(nulls)
+	}
+	for k, v := cursor.First(); !done && k != nil; k, v = cursor.Next() {
+		if !nulls.IsEmpty() {
+			// an ID written while the walk ran may sit in both indexes
+			v = sroar.AndNot(v, nulls)
+		}
+		done, err = addRow(v)
+	}
+	if err != nil {
+		return nil, err
+	}
 	return foundIDs, nil
 }
 
@@ -262,6 +307,9 @@ func (is *invertedSorter) sortRoaringSetASC(ctx context.Context, cursor lsmkv.Cu
 // quantile keys to estimate good windows and should not use more than 1 or 2
 // windows in most cases.
 //
+// The row of nulls ranks lowest, so it follows the index once every window
+// is read without reaching the limit.
+//
 // With mode.keepTies the cut-off falls at the end of the row holding the
 // limit-th ID instead of at the limit itself.
 func (is *invertedSorter) sortRoaringSetDESC(
@@ -269,6 +317,7 @@ func (is *invertedSorter) sortRoaringSetDESC(
 	cursor lsmkv.CursorRoaringSet,
 	limit int,
 	ids helpers.AllowList,
+	nulls *sroar.Bitmap,
 	mode walkMode,
 ) ([]uint64, error) {
 	startTime := time.Now()
@@ -299,6 +348,12 @@ func (is *invertedSorter) sortRoaringSetDESC(
 			break
 		}
 	}
+	if idCountBeforeCutoff < limit && !nulls.IsEmpty() {
+		if row := is.nullRow(ctx, windows, nulls, ids); row.card > 0 {
+			idCountBeforeCutoff += row.card
+			windows = append(windows, []descRow{row})
+		}
+	}
 
 	if !mode.keepTies {
 		return highestRowIDs(windows, limit), nil
@@ -323,6 +378,32 @@ type descWindow struct {
 	rows     []descRow
 	rowsRead int
 	matched  int
+}
+
+// nullRow is the row of nulls in ids, less the IDs windows hold, which a
+// write during the walk may have put in both indexes. The windows hold every
+// row read, as none was dropped short of the limit.
+func (is *invertedSorter) nullRow(ctx context.Context, windows [][]descRow, nulls *sroar.Bitmap,
+	ids helpers.AllowList,
+) descRow {
+	bm := nulls.Clone()
+	for _, rows := range windows {
+		for _, r := range rows {
+			if r.bm != nil {
+				bm.AndNot(r.bm)
+				continue
+			}
+			for _, id := range r.ids {
+				bm.Remove(id)
+			}
+		}
+	}
+	card := bm.GetCardinality()
+	if ids == nil {
+		return descRow{bm: bm, card: card}
+	}
+	found, _ := is.extractDocIDsFromBitmap(ctx, card, ids, bm, card, 0, true)
+	return descRow{ids: found, card: len(found)}
 }
 
 // cutoffAfterRow returns how many IDs the highest rows hold, taking rows from
