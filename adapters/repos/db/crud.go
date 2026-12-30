@@ -130,7 +130,13 @@ func (db *DB) MultiGet(ctx context.Context, query []multi.Identifier,
 	out := make(search.Results, len(query))
 	for indexID, queries := range byIndex {
 		index := indices[indexID]
-		indexRes, err := index.multiObjectByID(ctx, queries, tenant)
+		indexTenant := tenant
+		if !index.partitioningEnabled {
+			// A multi-tenant source may reference a collection without
+			// multi-tenancy, which rejects any tenant.
+			indexTenant = ""
+		}
+		indexRes, err := index.multiObjectByID(ctx, queries, indexTenant)
 		if err != nil {
 			if ctx.Err() == nil && index.beingDropped() {
 				continue
@@ -142,7 +148,7 @@ func (db *DB) MultiGet(ctx context.Context, query []multi.Identifier,
 			if obj == nil {
 				continue
 			}
-			res := obj.SearchResult(additional, tenant)
+			res := obj.SearchResult(additional, indexTenant)
 			out[queries[i].OriginalPosition] = *res
 		}
 	}
