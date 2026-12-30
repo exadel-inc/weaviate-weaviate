@@ -72,6 +72,20 @@ func TestFailedReloadOfAnIdleUnloadedShardKeepsItsSavedFigures(t *testing.T) {
 	require.Equal(t, cold, readIdleFigures(t, f))
 }
 
+// cancelledPastPermitCtx passes the load-permit wait, which only selects on
+// Done, and reports cancellation to every ctx.Err check inside NewShard.
+type cancelledPastPermitCtx struct{ context.Context }
+
+func (cancelledPastPermitCtx) Err() error { return context.Canceled }
+
+func TestLoadKeepsTheNewShardErrorChain(t *testing.T) {
+	f := newUnloadFixture(t)
+	_, _, err := f.lazy.loadIfCold(cancelledPastPermitCtx{testCtx()})
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorContains(t, err, "unable to load shard "+f.name)
+	require.False(t, f.lazy.isLoaded())
+}
+
 func TestIdleUnloadSavesOrForgetsItsFigures(t *testing.T) {
 	c := standardDims
 	tests := []struct {

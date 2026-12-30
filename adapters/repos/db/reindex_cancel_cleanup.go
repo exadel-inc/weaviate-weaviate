@@ -148,14 +148,12 @@ func (i *Index) pinForSweep(name string, mapped ShardLike, lazy *LazyLoadShard) 
 // context.Canceled or context.DeadlineExceeded matches, an inner timeout's or
 // a wrapped cause's (entities/errors.CanceledCause) included. That is sound
 // here because the two steps this guards carry no context but the sweep's:
-// the shard load's permit wait reports this context's cancellation, and the
-// sidecar shutdown hands the context to the bucket's shutdown, whose
-// compaction and flush waits both wrap it. Both are pinned, since a step that
-// started swallowing the cause would silently turn every cancelled run back
-// into a broken shard. A cancellation surfacing deeper, inside NewShard, is
-// flattened to a string in [LazyLoadShard.loadIfCold] and reads as a shard failure —
-// an Error-level false alarm on that arm, accepted over masking a real failure
-// as a timeout.
+// the shard load's permit wait reports this context's cancellation, as do the
+// context checks inside NewShard, whose error [LazyLoadShard.loadIfCold]
+// wraps; and the sidecar shutdown hands the context to the bucket's shutdown,
+// whose compaction and flush waits both wrap it. These are pinned, since a
+// step that started swallowing the cause would silently turn every cancelled
+// run back into a broken shard.
 func truncatedByCancellation(reported error) error {
 	if !errors.Is(reported, context.Canceled) && !errors.Is(reported, context.DeadlineExceeded) {
 		return nil
