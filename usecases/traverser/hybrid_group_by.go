@@ -133,21 +133,27 @@ func (e *Explorer) groupSearchResults(ctx context.Context, sr search.Results, gr
 
 // extractGroupByValues extracts string values from various property types for grouping.
 // It handles:
-// - string: returns as single-element slice
-// - []string: returns all elements
-// - []interface{}: converts each element to string if possible
-// - other types: returns empty slice (skips grouping)
+//   - string: returns as single-element slice
+//   - []string: returns all elements
+//   - []interface{}: converts each element to string if possible
+//   - nil or empty array: returns [""] so the object lands in the empty-string
+//     group, matching the shard-level grouper used by vector search
+//   - other types: returns empty slice (skips grouping)
 func extractGroupByValues(rawValue interface{}) ([]string, error) {
-	if rawValue == nil {
-		return []string{}, nil
-	}
-
 	switch v := rawValue.(type) {
+	case nil:
+		return []string{""}, nil
 	case string:
 		return []string{v}, nil
 	case []string:
+		if len(v) == 0 {
+			return []string{""}, nil
+		}
 		return v, nil
 	case []interface{}:
+		if len(v) == 0 {
+			return []string{""}, nil
+		}
 		result := make([]string, 0, len(v))
 		for i, item := range v {
 			if str, ok := item.(string); ok {
