@@ -19,8 +19,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
@@ -216,4 +218,101 @@ func TestExplorerHybridResolvesReferencesOfThePage(t *testing.T) {
 	}
 	assert.Equal(t, [][]string{{"Item 100", "Item 101", "Item 102"}}, resolvedNames)
 	assert.Equal(t, []search.SelectProperties{props}, resolvedProps)
+}
+
+// With groupBy, offset and limit count groups for bm25 and hybrid, as they do
+// for the vector search, which groups before it pages: the objects from the
+// first one to the end of the page are grouped, then offset groups are
+// skipped.
+func TestExplorerGroupByOffsetSkipsGroups(t *testing.T) {
+	categories := []string{"a", "a", "b", "b", "c", "c"}
+	vectorResults := makeHybridVectorResults(len(categories))
+	for i := range vectorResults {
+		vectorResults[i].Schema.(map[string]any)["category"] = categories[i]
+		vectorResults[i].Schema.(map[string]any)["likes"] = float64(0)
+		vectorResults[i].Score = float32(len(categories) - i)
+	}
+
+	keywordObjs, keywordScores := makeHybridKeywordResults(len(categories))
+	for i := range keywordObjs {
+		keywordObjs[i].Object.Properties.(map[string]any)["category"] = categories[i]
+	}
+	groupBy := &searchparams.GroupBy{Property: "category", Groups: 3, ObjectsPerGroup: 2}
+
+	groupsOf := func(t *testing.T, res []any) []string {
+		groups := make([]string, len(res))
+		for i, r := range res {
+			group := r.(map[string]any)["_additional"].(models.AdditionalProperties)["group"].(*additional.Group)
+			assert.Equal(t, 2, group.Count)
+			groups[i] = group.GroupedBy.Value
+		}
+		return groups
+	}
+
+	tests := []struct {
+		offset     int
+		wantGroups []string
+	}{
+		{offset: 0, wantGroups: []string{"a", "b", "c"}},
+		{offset: 1, wantGroups: []string{"b", "c"}},
+		{offset: 2, wantGroups: []string{"c"}},
+		{offset: 3, wantGroups: []string{}},
+	}
+	for _, tt := range tests {
+		bm25Cases := []struct {
+			name        string
+			limit       int
+			boost       *filters.Boost
+			wantFetched filters.Pagination
+		}{
+			{name: "bm25", limit: 6, wantFetched: filters.Pagination{Offset: 0, Limit: tt.offset + 6}},
+			{name: "bm25 without limit", limit: filters.LimitFlagNotSet, wantFetched: filters.Pagination{Offset: 0, Limit: tt.offset + 100}},
+			{name: "bm25 with boost", limit: 6, boost: likesBoost(1, 50), wantFetched: filters.Pagination{Offset: 0, Limit: 50}},
+		}
+		for _, bc := range bm25Cases {
+			t.Run(fmt.Sprintf("%s/offset %d", bc.name, tt.offset), func(t *testing.T) {
+				searcher := &fakeVectorSearcher{}
+				var fetched filters.Pagination
+				searcher.On("Search", mock.Anything).
+					Run(func(args mock.Arguments) { fetched = *args.Get(0).(dto.GetParams).Pagination }).
+					Return(vectorResults, nil)
+				params := dto.GetParams{
+					ClassName:      "TestClass",
+					Pagination:     &filters.Pagination{Offset: tt.offset, Limit: bc.limit},
+					KeywordRanking: &searchparams.KeywordRanking{Query: "common", Type: "bm25", Properties: []string{"name"}},
+					GroupBy:        groupBy,
+					Boost:          bc.boost,
+				}
+
+				res, err := newHybridDepthTestExplorer(searcher).GetClass(context.Background(), params)
+
+				require.NoError(t, err)
+				assert.Equal(t, bc.wantFetched, fetched)
+				assert.Equal(t, tt.wantGroups, groupsOf(t, res))
+			})
+		}
+
+		for _, alpha := range []float64{0, 0.5, 1} {
+			t.Run(fmt.Sprintf("hybrid alpha %v/offset %d", alpha, tt.offset), func(t *testing.T) {
+				searcher := &fakeVectorSearcher{}
+				searcher.vectorSearchFn = func(params dto.GetParams) ([]search.Result, error) {
+					return page(vectorResults, params.Pagination), nil
+				}
+				searcher.sparseObjectSearchFn = func(params dto.GetParams) ([]*storobj.Object, []float32, error) {
+					return keywordObjs, keywordScores, nil
+				}
+				params := dto.GetParams{
+					ClassName:    "TestClass",
+					Pagination:   &filters.Pagination{Offset: tt.offset, Limit: 6},
+					HybridSearch: &searchparams.HybridSearch{Query: "common", Alpha: alpha, Vector: []float32{1, 0, 0}},
+					GroupBy:      groupBy,
+				}
+
+				res, err := newHybridDepthTestExplorer(searcher).GetClass(context.Background(), params)
+
+				require.NoError(t, err)
+				assert.Equal(t, tt.wantGroups, groupsOf(t, res))
+			})
+		}
+	}
 }
