@@ -148,7 +148,7 @@ func (h *hnsw) checkAndCompress() error {
 				h.compressed.Store(true)
 				if h.cache != nil {
 
-					data := h.cache.All()
+					data := h.cacheSnapshot()
 					if singleVector {
 						compressionhelpers.Concurrently(h.logger, uint64(len(data)),
 							func(index uint64) {

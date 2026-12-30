@@ -15,12 +15,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers"
 	"github.com/weaviate/weaviate/entities/storobj"
 	ent "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 )
+
+// cacheSnapshot copies the cache's slot table under its stripe locks. All()
+// hands out the live backing slice, whose slots the cache's own deletion
+// watcher clears concurrently; the copy costs one slice header per id.
+func (h *hnsw) cacheSnapshot() [][]float32 {
+	h.cache.LockAll()
+	defer h.cache.UnlockAll()
+	return slices.Clone(h.cache.All())
+}
 
 func (h *hnsw) compress(cfg ent.UserConfig) error {
 	if !cfg.PQ.Enabled && !cfg.BQ.Enabled && !cfg.SQ.Enabled && !cfg.RQ.Enabled {
@@ -33,7 +43,7 @@ func (h *hnsw) compress(cfg ent.UserConfig) error {
 			h.compressActionLock.Unlock()
 		}
 	}()
-	data := h.cache.All()
+	data := h.cacheSnapshot()
 	singleVector := !h.multivector.Load() || h.muvera.Load()
 	rqCentered := cfg.RQ.Enabled && cfg.RQ.Centering
 	if cfg.PQ.Enabled || cfg.SQ.Enabled || rqCentered {

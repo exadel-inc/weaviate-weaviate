@@ -1596,3 +1596,46 @@ func Test_ResetKeepsCompressionAcrossRestart(t *testing.T) {
 		}
 	}
 }
+
+// The cache clears slots (its watcher wipes it when full) under its own stripe
+// locks; compress must not read the cache's live backing slice while that runs.
+func Test_CompressDoesNotRaceWithCacheClearing(t *testing.T) {
+	dimensions := 16
+	vectorsSize := 2000
+	vectors, _ := testinghelpers.RandomVecs(vectorsSize, 0, dimensions)
+	logger, _ := test.NewNullLogger()
+	ctx := context.Background()
+
+	uc := ent.UserConfig{MaxConnections: 16, EFConstruction: 32, EF: 32, VectorCacheMaxObjects: 10e12}
+	index, err := New(indexConfig("compress_cache_clear", t.TempDir(), logger, vectors, distancer.NewL2SquaredProvider()),
+		uc, cyclemanager.NewCallbackGroupNoop(), testinghelpers.NewDummyStore(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = index.Shutdown(context.Background()) })
+
+	require.NoError(t, compressionhelpers.ConcurrentlyWithError(logger, uint64(vectorsSize), func(id uint64) error {
+		return index.Add(ctx, id, vectors[id])
+	}))
+
+	stop := make(chan struct{})
+	cleared := make(chan struct{})
+	go func() {
+		defer close(cleared)
+		for {
+			for id := uint64(0); id < uint64(vectorsSize); id++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				index.cache.Delete(ctx, id)
+			}
+		}
+	}()
+
+	uc.BQ = ent.BQConfig{Enabled: true}
+	err = index.compress(uc)
+	close(stop)
+	<-cleared
+	require.NoError(t, err)
+	require.True(t, index.compressed.Load())
+}
