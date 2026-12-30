@@ -277,6 +277,11 @@ func (e *Explorer) Hybrid(ctx context.Context, params dto.GetParams) ([]search.R
 	// The vector search and the BM25 search load the references without
 	// resolving them. Hybrid resolves them for the returned page only.
 	propsWithoutRefs := e.withoutRefs(params.Properties)
+	// The searches load only the requested properties, but groupBy reads the
+	// grouping property of every fused result, so load it even if unselected.
+	if params.GroupBy != nil && propsWithoutRefs.FindProperty(params.GroupBy.Property) == nil {
+		propsWithoutRefs = append(slices.Clip(propsWithoutRefs), search.SelectProperty{Name: params.GroupBy.Property, IsPrimitive: true})
+	}
 	vectorParams.Properties = propsWithoutRefs
 	keywordParams.Properties = propsWithoutRefs
 
