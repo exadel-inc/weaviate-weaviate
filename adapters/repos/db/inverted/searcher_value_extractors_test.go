@@ -16,6 +16,7 @@ import (
 	"math"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -170,5 +171,13 @@ func TestEncodeKeys(t *testing.T) {
 
 		_, err = encodeUUIDKeys([]string{"00000000-0000-0000-0000-000000000001", "not-a-uuid"})
 		require.ErrorContains(t, err, "value 1")
+	})
+
+	t.Run("date out of the indexable range is rejected", func(t *testing.T) {
+		_, err := encodeDateKeys([]string{"9999-02-01T00:00:00Z"})
+		require.ErrorContains(t, err, "out of the supported range")
+
+		_, err = s.extractDateValue(time.Date(9999, 2, 1, 0, 0, 0, 0, time.UTC))
+		require.ErrorContains(t, err, "out of the supported range")
 	})
 }

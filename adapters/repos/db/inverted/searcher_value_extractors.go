@@ -46,8 +46,13 @@ func putBoolKey(dst []byte, v bool) {
 }
 
 // putDateTimeKey writes v's 8-byte nanosecond-precision key into dst.
-func putDateTimeKey(dst []byte, v time.Time) {
-	ent.PutLexicographicallySortableInt64(dst, v.UnixNano())
+func putDateTimeKey(dst []byte, v time.Time) error {
+	ns, err := dateToUnixNano(v)
+	if err != nil {
+		return err
+	}
+	ent.PutLexicographicallySortableInt64(dst, ns)
+	return nil
 }
 
 // putDateKey parses v as an RFC3339 date and writes its 8-byte key into dst.
@@ -56,8 +61,7 @@ func putDateKey(dst []byte, v string) error {
 	if err != nil {
 		return errors.Wrap(err, "trying parse time as RFC3339 string")
 	}
-	putDateTimeKey(dst, parsed)
-	return nil
+	return putDateTimeKey(dst, parsed)
 }
 
 // putUUIDKey parses v as a UUID and writes its 16-byte key into dst, matching
@@ -188,7 +192,9 @@ func (s *Searcher) extractDateValue(in interface{}) ([]byte, error) {
 		}
 
 	case time.Time:
-		putDateTimeKey(out, t)
+		if err := putDateTimeKey(out, t); err != nil {
+			return nil, err
+		}
 
 	default:
 		return nil, fmt.Errorf("expected value to be time.Time (or parseable string)"+

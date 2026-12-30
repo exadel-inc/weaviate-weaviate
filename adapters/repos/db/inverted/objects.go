@@ -673,16 +673,28 @@ func toInt64(v any) (int64, error) {
 func dateToInt64(v any) (int64, error) {
 	switch val := v.(type) {
 	case time.Time:
-		return val.UnixNano(), nil
+		return dateToUnixNano(val)
 	case string:
 		t, err := time.Parse(time.RFC3339Nano, val)
 		if err != nil {
 			return 0, fmt.Errorf("parse date string: %w", err)
 		}
-		return t.UnixNano(), nil
+		return dateToUnixNano(t)
 	default:
 		return 0, fmt.Errorf("expected time.Time or string, got %T", v)
 	}
+}
+
+// dateToUnixNano returns t in nanoseconds since the Unix epoch, the encoding
+// dates are indexed with. It fails for dates that encoding cannot hold
+// (before 1677-09-21 or after 2262-04-11), for which UnixNano is undefined.
+func dateToUnixNano(t time.Time) (int64, error) {
+	ns := t.UnixNano()
+	if !time.Unix(0, ns).Equal(t) {
+		return 0, fmt.Errorf("date %s is out of the supported range (1677-09-21 to 2262-04-11)",
+			t.Format(time.RFC3339Nano))
+	}
+	return ns, nil
 }
 
 func toUUID(v any) (uuid.UUID, error) {
