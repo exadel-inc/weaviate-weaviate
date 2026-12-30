@@ -22928,3 +22928,88 @@ func TestNestedFilteringIsNullWithNonIndexableSibling(t *testing.T) {
 		assert.Contains(t, err.Error(), "not filterable")
 	})
 }
+
+// TestNestedFilteringNotEqualMatchesNotEqualOperator asserts that NotEqual on
+// a nested leaf returns the same objects as NOT(Equal), including objects
+// whose parent object/object[] exists but whose leaf is null or missing —
+// both forms invert at the leaf's natural LCA, like flat properties do.
+func TestNestedFilteringNotEqualMatchesNotEqualOperator(t *testing.T) {
+	const className = "NestedProbe"
+	vTrue := true
+	class := &models.Class{
+		Class:             className,
+		VectorIndexConfig: enthnsw.UserConfig{Skip: true},
+		Properties: []*models.Property{
+			{Name: "label", DataType: schema.DataTypeText.PropString(), Tokenization: models.PropertyTokenizationField, IndexFilterable: &vTrue},
+			{Name: "offers", DataType: schema.DataTypeObjectArray.PropString(), NestedProperties: []*models.NestedProperty{
+				{Name: "price", DataType: schema.DataTypeInt.PropString(), IndexFilterable: &vTrue},
+			}},
+			{Name: "json_nested", DataType: schema.DataTypeObject.PropString(), NestedProperties: []*models.NestedProperty{
+				{Name: "age", DataType: schema.DataTypeInt.PropString(), IndexFilterable: &vTrue},
+			}},
+		},
+	}
+	idA := strfmt.UUID("00000000-0000-0000-0000-00000000000a")
+	idB := strfmt.UUID("00000000-0000-0000-0000-00000000000b")
+	idH := strfmt.UUID("00000000-0000-0000-0000-000000000001")
+	idM := strfmt.UUID("00000000-0000-0000-0000-000000000002")
+	idN := strfmt.UUID("00000000-0000-0000-0000-000000000003")
+	idE := strfmt.UUID("00000000-0000-0000-0000-00000000000e")
+	idG := strfmt.UUID("00000000-0000-0000-0000-000000000004")
+	docs := map[strfmt.UUID]map[string]any{
+		idA: {"label": "A", "offers": []any{map[string]any{"price": 10}}, "json_nested": map[string]any{"age": 2}},
+		idB: {"label": "B", "offers": []any{map[string]any{"price": 20}}, "json_nested": map[string]any{"age": 3}},
+		idH: {"label": "H", "offers": []any{map[string]any{}}, "json_nested": map[string]any{"age": nil}},
+		idM: {"label": "M", "offers": []any{map[string]any{"price": 10}, map[string]any{}}, "json_nested": map[string]any{}},
+		idN: {"label": "N", "offers": []any{map[string]any{"price": 10}}, "json_nested": map[string]any{"age": 2}},
+		idE: {"label": "E", "offers": []any{}},
+		idG: {},
+	}
+
+	db := createTestDatabaseWithClass(t, monitoring.GetMetrics(), class)
+	ctx := context.Background()
+	for id, props := range docs {
+		require.NoError(t, db.PutObject(ctx, &models.Object{Class: className, ID: id, Properties: props}, nil, nil, nil, nil, 0))
+	}
+
+	search := func(t *testing.T, clause filters.Clause) []strfmt.UUID {
+		t.Helper()
+		res, err := db.Search(ctx, dto.GetParams{
+			ClassName:  className,
+			Pagination: &filters.Pagination{Limit: 100},
+			Filters:    &filters.LocalFilter{Root: &clause},
+		})
+		require.NoError(t, err)
+		got := make([]strfmt.UUID, len(res))
+		for i, r := range res {
+			got[i] = r.ID
+		}
+		return got
+	}
+	clause := func(op filters.Operator, path string, value int) filters.Clause {
+		return filters.Clause{
+			Operator: op,
+			Value:    &filters.Value{Type: schema.DataTypeInt, Value: value},
+			On:       &filters.Path{Class: className, Property: schema.PropertyName(path)},
+		}
+	}
+
+	for _, tc := range []struct {
+		path  string
+		value int
+		want  []strfmt.UUID
+	}{
+		{path: "offers.price", value: 10, want: []strfmt.UUID{idB, idH, idM}},
+		{path: "json_nested.age", value: 2, want: []strfmt.UUID{idB, idH, idM}},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			notEqual := search(t, clause(filters.OperatorNotEqual, tc.path, tc.value))
+			notOfEqual := search(t, filters.Clause{
+				Operator: filters.OperatorNot,
+				Operands: []filters.Clause{clause(filters.OperatorEqual, tc.path, tc.value)},
+			})
+			assert.ElementsMatch(t, tc.want, notOfEqual, "NOT(Equal)")
+			assert.ElementsMatch(t, tc.want, notEqual, "NotEqual")
+		})
+	}
+}

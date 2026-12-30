@@ -351,8 +351,10 @@ func (pv *propValuePair) isNullOperandLCA() (string, error) {
 //
 // NotEqual returns a denylist position bitmap from readFromBucket. We
 // materialize the positive bitmap here at the leaf's natural LCA: positions
-// where the property is indexed AND-NOT the denylist set. This yields the
-// same positive bitmap that NOT(Equal) would compute via buildNotAtScope,
+// of the leaf's parent element (`_exists.{parent}` — a scalar inherits all
+// positions of its parent element) AND-NOT the denylist set, so elements
+// whose leaf is null or missing are included, as for flat properties. This
+// yields the same positive bitmap that NOT(Equal) computes via buildNotAtScope,
 // so NotEqual is semantically equivalent to NOT(Equal) at every nesting
 // level (existential per-element). Lazy: the universe is only loaded when
 // isDenyList is set. Rangeable indices (future) that return positive
@@ -373,12 +375,14 @@ func (pv *propValuePair) fetchNestedPositions(ctx context.Context, s *Searcher) 
 	// fetchNestedExistsPositions or AndNot panic, raw and universe are
 	// released on unwind.
 	defer raw.release()
-	universe, universeRel, err := pv.fetchNestedExistsPositions(ctx, s)
+	segs := filnested.SplitPath(pv.nested.relPath)
+	parentPath := filnested.JoinPath(segs[:max(len(segs)-1, 0)])
+	universe, err := pv.readNestedExistsPositions(ctx, s, parentPath)
 	if err != nil {
 		return nil, fmt.Errorf("materialize NotEqual at LCA for %q: %w", pv.nested.relPath, err)
 	}
-	defer universeRel()
-	positive, posRel := s.nestedBitmapOps.AndNot(universe, raw.docIDs, concurrency.SROAR_MERGE)
+	defer universe.release()
+	positive, posRel := s.nestedBitmapOps.AndNot(universe.docIDs, raw.docIDs, concurrency.SROAR_MERGE)
 	return &docBitmap{docIDs: positive, release: posRel, isDenyList: false}, nil
 }
 
@@ -431,24 +435,26 @@ func (pv *propValuePair) restrictByNestedIdx(ctx context.Context, s *Searcher, p
 // restrictByNestedIdx is applied so that only the specified element's positions
 // are returned.
 func (pv *propValuePair) fetchNestedExistsPositions(ctx context.Context, s *Searcher) (*sroar.Bitmap, func(), error) {
-	metaBucket := s.store.Bucket(helpers.BucketNestedMetaFromPropNameLSM(pv.prop))
-	if metaBucket == nil {
-		return nil, nil, fmt.Errorf("nested IsNull: meta bucket for %q not found — is it indexed?", pv.prop)
-	}
-	positions, release, err := metaBucket.RoaringSetGet(ctx, invnested.ExistsKey(pv.nested.relPath))
-	if err != nil {
-		return nil, nil, fmt.Errorf("nested IsNull: read exists key for %q: %w", pv.prop, err)
-	}
-	if len(pv.nested.arrayIndices) == 0 {
-		return positions, release, nil
-	}
-	// Restrict to the specific array element(s) indicated by arr[N] constraints.
-	dbm := &docBitmap{docIDs: positions, release: release}
-	restricted, err := pv.restrictByNestedIdx(ctx, s, dbm)
+	dbm, err := pv.readNestedExistsPositions(ctx, s, pv.nested.relPath)
 	if err != nil {
 		return nil, nil, err
 	}
-	return restricted.docIDs, restricted.release, nil
+	return dbm.docIDs, dbm.release, nil
+}
+
+// readNestedExistsPositions reads `_exists.{relPath}` from the meta bucket of
+// pv's root property, restricted by pv's arr[N] constraints.
+func (pv *propValuePair) readNestedExistsPositions(ctx context.Context, s *Searcher, relPath string) (*docBitmap, error) {
+	metaBucket := s.store.Bucket(helpers.BucketNestedMetaFromPropNameLSM(pv.prop))
+	if metaBucket == nil {
+		return nil, fmt.Errorf("nested IsNull: meta bucket for %q not found — is it indexed?", pv.prop)
+	}
+	positions, release, err := metaBucket.RoaringSetGet(ctx, invnested.ExistsKey(relPath))
+	if err != nil {
+		return nil, fmt.Errorf("nested IsNull: read exists key for %q: %w", pv.prop, err)
+	}
+	// Restrict to the specific array element(s) indicated by arr[N] constraints.
+	return pv.restrictByNestedIdx(ctx, s, &docBitmap{docIDs: positions, release: release})
 }
 
 // resolveNestedSubtree resolves a nested correlated subtree using
