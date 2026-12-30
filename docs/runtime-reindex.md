@@ -573,7 +573,7 @@ Key types & contracts:
   `CleanUpTask`. Every mutation is FSM-deterministic.
 - **`Scheduler`** — per-node loop. Polls Manager for current task list,
   starts/stops local work via Provider, fires `OnGroupCompleted`
-  (PHASE A: PREP for barrier tasks, PREP+SWAP for non-barrier),
+  (PHASE A: PREP; semantic only, a format-only task returns immediately),
   fires `OnSwapRequested` (PHASE B: SWAP for barrier tasks),
   `OnTaskCompleted` (cluster-wide schema flip), submits
   `MarkTaskFinalized` when the local callbacks succeed.
