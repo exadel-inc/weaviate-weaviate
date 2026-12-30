@@ -907,7 +907,6 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		appState.Logger.
 			WithField("action", "adjustFilterablePropSettings").
 			Fatalf("migration failed: %v", err)
-		os.Exit(1)
 	}
 
 	// FIXME to avoid import cycles, tasks are passed as strings
