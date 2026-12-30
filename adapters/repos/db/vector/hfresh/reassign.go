@@ -72,9 +72,22 @@ func (h *HFresh) doReassign(ctx context.Context, op reassignOperation) error {
 		}
 	}
 
-	// increment the vector version. this will invalidate all the existing copies
-	// of the vector in other postings.
-	version, err = h.VersionMap.Increment(ctx, op.VectorID, version)
+	// place the new copies before bumping the version: until the bump they
+	// are newer than the map (GC and search keep them) while the existing
+	// copies stay live, so a failure in between never leaves the vector
+	// without a live copy.
+	newVector := NewVector(op.VectorID, version.Increment(), compressed)
+	requeued, err := h.appendReassignReplicas(ctx, newVector, replicas)
+	if err != nil {
+		return err
+	}
+	if requeued {
+		markedAsDone = true
+		return nil
+	}
+
+	// invalidate the previous copies of the vector in other postings.
+	_, err = h.VersionMap.Increment(ctx, op.VectorID, version)
 	if errors.Is(err, ErrVersionIncrementFailed) {
 		h.logger.WithField("vectorID", op.VectorID).
 			Debug("version changed concurrently, skipping reassign operation")
@@ -82,18 +95,6 @@ func (h *HFresh) doReassign(ctx context.Context, op reassignOperation) error {
 	}
 	if err != nil {
 		return errors.Wrapf(err, "failed to increment version map for vector %d", op.VectorID)
-	}
-
-	// create a new vector with the updated version
-	newVector := NewVector(op.VectorID, version, compressed)
-
-	// append the vector to each replica
-	requeued, err := h.appendReassignReplicas(ctx, newVector, replicas)
-	if err != nil {
-		return err
-	}
-	if requeued {
-		markedAsDone = true
 	}
 
 	return nil
@@ -105,9 +106,10 @@ func (h *HFresh) appendReassignReplicas(ctx context.Context, newVector Vector, r
 		if err != nil {
 			return false, errors.Wrapf(err, "failed to get version for vector %d", newVector.ID())
 		}
-		if version.Deleted() || version.Version() > newVector.Version().Version() {
+		// newVector carries the version the reassign is about to bump to
+		if version.Deleted() || version.Increment() != newVector.Version() {
 			h.logger.WithField("vectorID", newVector.ID()).
-				Debug("vector is deleted or has a newer version, skipping reassign operation")
+				Debug("vector is deleted or its version changed, skipping reassign operation")
 			return false, nil
 		}
 
