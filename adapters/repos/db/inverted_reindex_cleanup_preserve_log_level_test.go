@@ -49,7 +49,7 @@ func TestCleanStaleSidecarDirsPreservedLogAtDebug(t *testing.T) {
 		dirs[name] = true
 	}
 
-	shard.cleanStaleSidecarDirsWithPreserved(mainBucket, migrationPreservingOnly(dirs))
+	require.NoError(t, shard.cleanStaleSidecarDirsWithPreserved(mainBucket, migrationPreservingOnly(dirs)))
 
 	var infoCount, preservedCount int
 	for _, e := range hook.AllEntries() {

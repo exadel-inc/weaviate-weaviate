@@ -304,7 +304,11 @@ func (s *Shard) CleanStalePartialReindexState(ctx context.Context, propName, ind
 		WithField("preserved_sidecars", committed.bucketsOf(mainBucketName)).
 		Info("partial-reindex cleanup: sidecar buckets shut down")
 
-	s.cleanStaleSidecarDirsWithPreserved(mainBucketName, committed)
+	// A dir that survives here is retried only by a later sweep, and nothing
+	// schedules one unless this sweep reports the failure.
+	if err := s.cleanStaleSidecarDirsWithPreserved(mainBucketName, committed); err != nil {
+		return fmt.Errorf("partial-reindex cleanup: %w", err)
+	}
 	logger.Info("partial-reindex cleanup: sidecar dirs cleaned")
 
 	return nil
@@ -352,17 +356,23 @@ func (s *Shard) cleanStaleSidecarDirs(ctx context.Context, mainBucketName string
 			keep[bucketName] = true
 		}
 	}
-	s.cleanStaleSidecarDirsWithPreserved(mainBucketName, migrationPreservingOnly(keep))
+	// The DELETE path has already removed the main bucket, so a surviving
+	// sidecar dir is caught by the stale-tidied-sentinel check on re-enable;
+	// every failure is logged below.
+	_ = s.cleanStaleSidecarDirsWithPreserved(mainBucketName, migrationPreservingOnly(keep))
 }
 
-func (s *Shard) cleanStaleSidecarDirsWithPreserved(mainBucketName string, committed migrationPreservedState) {
+// cleanStaleSidecarDirsWithPreserved logs every failure and keeps going, then
+// returns them joined so a caller that has no other backstop can report them.
+func (s *Shard) cleanStaleSidecarDirsWithPreserved(mainBucketName string, committed migrationPreservedState) error {
 	dirs := shardBucketDirs(s.pathLSM())
 	entries, err := os.ReadDir(dirs.root)
 	if err != nil {
 		s.index.logger.WithField("path", dirs.root).
 			Errorf("failed to enumerate LSM dir for sidecar cleanup after DELETE: %v; a subsequent re-enable may fail with 'file exists' when RunSwapOnShard tries to rotate buckets", err)
-		return
+		return fmt.Errorf("enumerate LSM dir for sidecar cleanup: %w", err)
 	}
+	var failed []error
 	const what = "a stale sidecar directory"
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -392,8 +402,10 @@ func (s *Shard) cleanStaleSidecarDirsWithPreserved(mainBucketName string, commit
 		if err := dirs.Discard(name, what); err != nil {
 			s.index.logger.WithField("dir", name).
 				Errorf("failed to remove stale sidecar bucket dir after index DELETE: %v", err)
+			failed = append(failed, err)
 		}
 	}
+	return errors.Join(failed...)
 }
 
 // sidecarRoleWords are the words every migration sidecar suffix ends in, once
