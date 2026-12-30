@@ -282,6 +282,15 @@ func (s *queryPlanner) Do(ctx context.Context, ids helpers.AllowList, limit int,
 		return false
 	}
 
+	if s.store.Bucket(helpers.BucketFromPropNameNullLSM(prop)) == nil {
+		// objects with no value have no entry in the value index
+		helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
+			fmt.Sprintf("property '%s' has no null state index to find the objects without a value, "+
+				"the query planner predicts an estimated cost savings of %.2fx, consider enabling "+
+				"indexNullState, falling back to objects bucket strategy", prop, costSavings))
+		return false
+	}
+
 	if s.invertedDisabled.Get() {
 		helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
 			fmt.Sprintf("the query planner predicts an estimated cost savings of %.2fx, "+
