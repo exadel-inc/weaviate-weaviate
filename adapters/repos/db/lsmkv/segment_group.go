@@ -624,7 +624,7 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 // removeSegmentsOfSurvivingWALs removes every segment a write-ahead-log has
 // already been written out to. Unlinking the WAL is a replay's single commit
 // point, so while segment-<T>.wal is there, segment-<T> and the chunks after it
-// are provisional. recoveredRun.commit renames them in ascending order, so the
+// are provisional. recoveredRun.commit links them in ascending order, so the
 // walk stops at the first id with no segment.
 func removeSegmentsOfSurvivingWALs(dir string, files map[string]int64,
 	logger logrus.FieldLogger,
@@ -640,7 +640,7 @@ func removeSegmentsOfSurvivingWALs(dir string, files map[string]int64,
 	slices.Sort(walNames)
 
 	for _, walName := range walNames {
-		ids := chunkedSegmentIDs(walName, files)
+		ids := chunkedSegmentIDs(dir, walName, files)
 
 		// highest first, so an interruption always leaves a prefix of the run with
 		// chunk 0 in it. A suffix would read on the next start as a run that wrote
@@ -661,11 +661,18 @@ func removeSegmentsOfSurvivingWALs(dir string, files map[string]int64,
 
 // chunkedSegmentIDs lists the segment ids a replay of walName may have written:
 // chunk 0 takes the WAL's own id, each chunk above it one more. It stops at the first
-// gap, since commit renames in ascending order and an interruption leaves a prefix.
-func chunkedSegmentIDs(walName string, files map[string]int64) []string {
+// gap, since commit links in ascending order and an interruption leaves a prefix.
+//
+// A run whose chunk 0 is still linked to its staged twin also left that twin beside
+// every other chunk it committed, so the walk stops at the first id whose segment is
+// not its twin's file: that one held the id before the run and is not provisional.
+// A chunk 0 without a linked twin came from a flush, or from a build that renamed
+// its chunks into place, and its run is followed by contiguity alone.
+func chunkedSegmentIDs(dir, walName string, files map[string]int64) []string {
 	// matching on the id as written covers a WAL whose name carries no number
 	baseID := segmentID(walName)
-	if found, _ := segmentExistsWithID(baseID, files); !found {
+	found, baseName := segmentExistsWithID(baseID, files)
+	if !found {
 		return nil
 	}
 	ids := []string{baseID}
@@ -678,17 +685,40 @@ func chunkedSegmentIDs(walName string, files map[string]int64) []string {
 		return ids
 	}
 
+	ownershipLinked := isLinkedToStagedTwin(dir, baseName, files)
+
 	// the addition wraps at the end of the id space, and the negative ids it
 	// then produces belong to nothing this replay wrote
 	for chunk := int64(1); walTimestamp+chunk > walTimestamp; chunk++ {
 		id := strconv.FormatInt(walTimestamp+chunk, 10)
-		if found, _ := segmentExistsWithID(id, files); !found {
+		found, segName := segmentExistsWithID(id, files)
+		if !found || (ownershipLinked && !isLinkedToStagedTwin(dir, segName, files)) {
 			break
 		}
 		ids = append(ids, id)
 	}
 
 	return ids
+}
+
+// isLinkedToStagedTwin reports whether segName is the same file as the staged
+// name recoveredRun.commit linked it from.
+func isLinkedToStagedTwin(dir, segName string, files map[string]int64) bool {
+	twinName := segName + DeleteMarkerSuffix
+	if _, ok := files[twinName]; !ok {
+		return false
+	}
+
+	seg, err := os.Stat(filepath.Join(dir, segName))
+	if err != nil {
+		return false
+	}
+	twin, err := os.Stat(filepath.Join(dir, twinName))
+	if err != nil {
+		return false
+	}
+
+	return os.SameFile(seg, twin)
 }
 
 func removeSegmentsWithID(dir string, files map[string]int64, id, walName string,
