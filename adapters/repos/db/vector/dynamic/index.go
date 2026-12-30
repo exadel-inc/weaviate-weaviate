@@ -223,6 +223,11 @@ type dynamic struct {
 	// test-only branch in the production path. Production always runs doUpgrade.
 	upgradeFn func() error
 
+	// ids written to the flat stage while the upgrade copies it, reconciled into
+	// the new HNSW at the swap; nil outside the copy window
+	copyWritesMu sync.Mutex
+	copyWrites   map[uint64]struct{}
+
 	// covers the compression that follows the swap, when status is already upgraded
 	upgradeRunning atomic.Bool
 	// unix nanos before which a failed compression is not retried
@@ -701,19 +706,89 @@ func (dynamic *dynamic) Multivector() bool {
 func (dynamic *dynamic) AddBatch(ctx context.Context, ids []uint64, vectors [][]float32) error {
 	dynamic.RLock()
 	defer dynamic.RUnlock()
+	defer dynamic.recordCopyWrites(ids...)
 	return dynamic.index.AddBatch(ctx, ids, vectors)
 }
 
 func (dynamic *dynamic) Add(ctx context.Context, id uint64, vector []float32) error {
 	dynamic.RLock()
 	defer dynamic.RUnlock()
+	defer dynamic.recordCopyWrites(id)
 	return dynamic.index.Add(ctx, id, vector)
 }
 
 func (dynamic *dynamic) Delete(ids ...uint64) error {
 	dynamic.RLock()
 	defer dynamic.RUnlock()
+	defer dynamic.recordCopyWrites(ids...)
 	return dynamic.index.Delete(ids...)
+}
+
+// recordCopyWrites notes ids written while the upgrade copies the flat stage.
+// It runs after the write, under the caller's read lock: a write recorded
+// before the copy window opened landed before the copy cursor started, and one
+// recorded inside it is reconciled before the swap, which waits for the lock.
+func (dynamic *dynamic) recordCopyWrites(ids ...uint64) {
+	// status turns upgrading before the window opens and leaves it only after
+	// the window closed, so a write that sees it unset is visible to the cursor
+	if !dynamic.status.IsUpgrading() {
+		return
+	}
+	dynamic.copyWritesMu.Lock()
+	defer dynamic.copyWritesMu.Unlock()
+	if dynamic.copyWrites == nil {
+		return
+	}
+	for _, id := range ids {
+		dynamic.copyWrites[id] = struct{}{}
+	}
+}
+
+// setCopyWrites opens (non-nil) or closes (nil) the copy window and returns
+// the ids recorded in the window it closes.
+func (dynamic *dynamic) setCopyWrites(m map[uint64]struct{}) map[uint64]struct{} {
+	dynamic.copyWritesMu.Lock()
+	defer dynamic.copyWritesMu.Unlock()
+	prev := dynamic.copyWrites
+	dynamic.copyWrites = m
+	return prev
+}
+
+// applyCopyWrites brings the new HNSW in line with the flat stage for every id
+// written during the copy: the cursor may have passed an added id before it was
+// written, or copied a vector that was deleted afterwards. Must run under the
+// exclusive lock, so the flat bucket is final.
+func (dynamic *dynamic) applyCopyWrites(index *hnsw.HNSW, ids map[uint64]struct{}) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	bucketName := dynamic.getBucketName()
+	bucket, release := dynamic.store.AcquireBucketForRead(bucketName)
+	if bucket == nil {
+		return fmt.Errorf("catch up writes during upgrade: bucket %q: %w", bucketName, lsmkv.ErrBucketNotFound)
+	}
+	defer release()
+
+	key := make([]byte, 8)
+	for id := range ids {
+		binary.BigEndian.PutUint64(key, id)
+		v, err := bucket.Get(key)
+		if err != nil {
+			return errors.Wrapf(err, "read vector %d written during upgrade", id)
+		}
+		switch inHNSW := index.ContainsDoc(id); {
+		case v == nil && inHNSW:
+			if err := index.Delete(id); err != nil {
+				return errors.Wrapf(err, "delete vector %d removed during upgrade", id)
+			}
+		case v != nil && !inHNSW:
+			vec := float32SliceFromByteSlice(v, make([]float32, len(v)/4))
+			if err := index.Add(dynamic.ctx, id, vec); err != nil {
+				return errors.Wrapf(err, "add vector %d written during upgrade", id)
+			}
+		}
+	}
+	return nil
 }
 
 func (dynamic *dynamic) SearchByVector(ctx context.Context, vector []float32, k int, allow helpers.AllowList, params *searchparams.VectorIndexParams) ([]uint64, []float32, error) {
@@ -1081,6 +1156,8 @@ func (dynamic *dynamic) buildUpgraded(wrapCopyTarget func(VectorIndex) VectorInd
 		if wrapCopyTarget != nil {
 			copyTarget = wrapCopyTarget(index)
 		}
+		// opened before the cursor starts; installUpgraded closes it
+		dynamic.setCopyWrites(map[uint64]struct{}{})
 		if err := dynamic.copyToVectorIndex(copyTarget); err != nil {
 			return nil, err
 		}
@@ -1093,6 +1170,7 @@ func (dynamic *dynamic) buildUpgraded(wrapCopyTarget func(VectorIndex) VectorInd
 		return index, nil
 	}()
 	if err != nil {
+		dynamic.setCopyWrites(nil)
 		// Ordinary (non-crash) upgrade failure: hnsw.New or the copy errored and
 		// the flat stage stays live. Recover it in place — rebuild its compressed
 		// bucket from raw, durable flush, clear the marker. Skip while shutting
@@ -1181,10 +1259,22 @@ func (dynamic *dynamic) installUpgraded(index *hnsw.HNSW) error {
 	dynamic.Lock()
 	defer dynamic.Unlock()
 
+	copyWrites := dynamic.setCopyWrites(nil)
+
 	if err := dynamic.ctx.Err(); err != nil {
 		// already closed
 		dynamic.cleanupAbortedUpgrade(index)
 		return errors.Wrap(err, "index was closed while upgrading")
+	}
+
+	if err := dynamic.applyCopyWrites(index, copyWrites); err != nil {
+		// the flat stage is untouched so far; it stays live as after a failed copy
+		dynamic.cleanupAbortedUpgrade(index)
+		if rerr := dynamic.recoverInterruptedUpgrade(); rerr != nil {
+			dynamic.logger.WithField("action", "dynamic_upgrade_abort").
+				Errorf("recover flat stage after failed upgrade catch-up: %v", rerr)
+		}
+		return err
 	}
 
 	if err := dynamic.commitUpgrade(index); err != nil {
