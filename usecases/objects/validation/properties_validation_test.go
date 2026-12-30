@@ -1041,3 +1041,78 @@ func TestValidator_ValuesCasting(t *testing.T) {
 		}
 	})
 }
+
+func TestValidator_MultiDimensionalArrays(t *testing.T) {
+	row := func(vals ...interface{}) []interface{} { return vals }
+	tensor := row(row(row(1.0, 2.0), row(3.0, 4.0)), row(row(5.0, 6.0), row(7.0, 8.0)), row(row(9.0, 10.0), row(11.0, 12.0)))
+
+	testCases := []struct {
+		name        string
+		parse       func(interface{}) error
+		value       interface{}
+		expectedErr string
+	}{
+		{
+			name:        "number array of shape [3 2 2]",
+			parse:       func(v interface{}) error { _, err := numberArrayVal(v); return err },
+			value:       tensor,
+			expectedErr: "multi-dimensional number arrays are not supported: got array of shape [3 2 2], but only arrays with one dimension can be stored",
+		},
+		{
+			name:        "number array with nested array after scalars",
+			parse:       func(v interface{}) error { _, err := numberArrayVal(v); return err },
+			value:       row(1.0, row(2.0, 3.0)),
+			expectedErr: "multi-dimensional number arrays are not supported: got array of shape [2]",
+		},
+		{
+			name:        "number array with empty nested array",
+			parse:       func(v interface{}) error { _, err := numberArrayVal(v); return err },
+			value:       row(row()),
+			expectedErr: "multi-dimensional number arrays are not supported: got array of shape [1 0]",
+		},
+		{
+			name:        "int array of shape [2 2]",
+			parse:       func(v interface{}) error { _, err := intArrayVal(v); return err },
+			value:       row(row(1.0, 2.0), row(3.0, 4.0)),
+			expectedErr: "multi-dimensional integer arrays are not supported: got array of shape [2 2]",
+		},
+		{
+			name:        "text array of shape [1 2]",
+			parse:       func(v interface{}) error { _, err := stringArrayVal(v, "text"); return err },
+			value:       row(row("a", "b")),
+			expectedErr: "multi-dimensional text arrays are not supported: got array of shape [1 2]",
+		},
+		{
+			name:        "boolean array of shape [1 1]",
+			parse:       func(v interface{}) error { _, err := boolArrayVal(v); return err },
+			value:       row(row(true)),
+			expectedErr: "multi-dimensional boolean arrays are not supported: got array of shape [1 1]",
+		},
+		{
+			name:        "date array of shape [1 1]",
+			parse:       func(v interface{}) error { _, err := dateArrayVal(v); return err },
+			value:       row(row("2006-01-02T15:04:05Z")),
+			expectedErr: "multi-dimensional date arrays are not supported: got array of shape [1 1]",
+		},
+		{
+			name:        "uuid array of shape [1 1]",
+			parse:       func(v interface{}) error { _, err := uuidArrayVal(v); return err },
+			value:       row(row("b9b5b5a2-4a3b-4c1d-8e5f-6a7b8c9d0e1f")),
+			expectedErr: "multi-dimensional uuid arrays are not supported: got array of shape [1 1]",
+		},
+		{
+			name:        "flat number array with invalid value prints values",
+			parse:       func(v interface{}) error { _, err := numberArrayVal(v); return err },
+			value:       row(1.5, "x"),
+			expectedErr: "invalid number array value: [1.5 x]",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.parse(tc.value)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.expectedErr)
+		})
+	}
+}
