@@ -1501,7 +1501,10 @@ func (p *ReindexProvider) joinUnitErrors(msgs []string) string {
 // OnGroupCompleted fires after all units in a group reach terminal state.
 // For NeedsPreparationBarrier=true tasks it runs PREP only; OVERLAY+SWAP happen in
 // OnSwapRequested once the cluster-wide PreparationCompleteAck barrier clears.
-// For NeedsPreparationBarrier=false it runs PREP+OVERLAY+SWAP inline.
+// It is semantic-only: a format-only task returns nil immediately. Since the
+// submit path sets NeedsPreparationBarrier from IsSemanticMigration, the
+// NeedsPreparationBarrier=false arms below are unreachable; they are kept as
+// defensive future-proofing, not a live inline PREP+OVERLAY+SWAP path.
 //
 // Any per-node failure here flips the task to FAILED via the appropriate
 // ack, which guarantees no cluster-wide schema flip commits while buckets
@@ -1570,6 +1573,8 @@ func (p *ReindexProvider) onGroupCompletedRunPhaseForUnit(
 		return out
 	}
 
+	// Unreachable today (see OnGroupCompleted): kept as future-proofing for a
+	// semantic task submitted without the preparation barrier.
 	shardName := task.UnitShard(unitID)
 	if !prepOK {
 		logger.WithField("unit", unitID).WithField("shard", shardName).
