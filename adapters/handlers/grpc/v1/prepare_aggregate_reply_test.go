@@ -258,3 +258,46 @@ func TestGRPCAggregateReply(t *testing.T) {
 		})
 	}
 }
+
+// Text and boolean results carry every value; only the requested ones may
+// reach the reply.
+func TestGRPCAggregateReply_OnlyRequestedAggregations(t *testing.T) {
+	params := &aggregation.Params{Properties: []aggregation.ParamProperty{
+		{Name: "name", Aggregators: []aggregation.Aggregator{aggregation.NewTopOccurrencesAggregator(nil)}},
+		{Name: "active", Aggregators: []aggregation.Aggregator{aggregation.CountAggregator, aggregation.PercentageTrueAggregator}},
+	}}
+	res := &aggregation.Result{Groups: []aggregation.Group{{
+		Count: 3,
+		Properties: map[string]aggregation.Property{
+			"name": {
+				Type:            aggregation.PropertyTypeText,
+				TextAggregation: aggregation.Text{Count: 3, Items: []aggregation.TextOccurrence{{Value: "a", Occurs: 2}}},
+			},
+			"active": {
+				Type:               aggregation.PropertyTypeBoolean,
+				BooleanAggregation: aggregation.Boolean{Count: 3, TotalTrue: 2, TotalFalse: 1, PercentageTrue: 0.75, PercentageFalse: 0.25},
+			},
+		},
+	}}}
+
+	reply, err := NewAggregateReplier(nil, nil, params).Aggregate(res, false)
+	require.NoError(t, err)
+
+	got := map[string]*pb.AggregateReply_Aggregations_Aggregation{}
+	for _, a := range reply.GetSingleResult().GetAggregations().GetAggregations() {
+		got[a.Property] = a
+	}
+	require.Len(t, got, 2)
+
+	text := got["name"].GetText()
+	assert.Nil(t, text.Count)
+	assert.Equal(t, []*pb.AggregateReply_Aggregations_Aggregation_Text_TopOccurrences_TopOccurrence{{Value: "a", Occurs: 2}},
+		text.GetTopOccurences().GetItems())
+
+	boolean := got["active"].GetBoolean()
+	assert.Equal(t, int64(3), boolean.GetCount())
+	assert.Equal(t, 0.75, boolean.GetPercentageTrue())
+	assert.Nil(t, boolean.TotalTrue)
+	assert.Nil(t, boolean.TotalFalse)
+	assert.Nil(t, boolean.PercentageFalse)
+}
