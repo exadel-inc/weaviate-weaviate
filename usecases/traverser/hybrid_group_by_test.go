@@ -20,9 +20,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/additional"
+	"github.com/weaviate/weaviate/entities/dto"
+	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/searchparams"
+	"github.com/weaviate/weaviate/entities/storobj"
 )
 
 func TestExtractGroupByValues(t *testing.T) {
@@ -368,6 +371,76 @@ func TestExplorerGroupSearchResults(t *testing.T) {
 		// Should have only 2 groups: A and B (non-string properties skipped)
 		assert.Len(t, grouped, 2)
 	})
+}
+
+// Hybrid groupBy must group every fused result, not only those whose
+// grouping property the user also selected. The vector search loads only the
+// requested properties, so the grouping property has to be requested for it.
+func TestExplorerHybridGroupByLoadsGroupingProperty(t *testing.T) {
+	categories := []string{"a", "a", "b", "b", "c", "c"}
+	tests := []struct {
+		name       string
+		alpha      float64
+		keywordHit bool
+		properties search.SelectProperties
+	}{
+		{name: "vector and keyword", alpha: 0.5, keywordHit: true, properties: search.SelectProperties{{Name: "title", IsPrimitive: true}}},
+		{name: "vector and keyword without keyword hits", alpha: 0.5, properties: search.SelectProperties{{Name: "title", IsPrimitive: true}}},
+		{name: "vector only", alpha: 1, properties: search.SelectProperties{{Name: "title", IsPrimitive: true}}},
+		{name: "vector only, no properties selected", alpha: 1, properties: search.SelectProperties{}},
+		{name: "vector only, grouping property selected", alpha: 1, properties: search.SelectProperties{{Name: "title", IsPrimitive: true}, {Name: "category", IsPrimitive: true}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// project mimics the storage: only the requested properties are loaded.
+			project := func(i int, selected search.SelectProperties) map[string]any {
+				all := map[string]any{"title": fmt.Sprintf("Item %d", i), "category": categories[i]}
+				out := map[string]any{}
+				for _, name := range selected.GetPropertyNames() {
+					out[name] = all[name]
+				}
+				return out
+			}
+			searcher := &fakeVectorSearcher{}
+			searcher.vectorSearchFn = func(params dto.GetParams) ([]search.Result, error) {
+				res := makeHybridVectorResults(len(categories))
+				for i := range res {
+					res[i].Schema = project(i, params.Properties)
+				}
+				return res, nil
+			}
+			searcher.sparseObjectSearchFn = func(params dto.GetParams) ([]*storobj.Object, []float32, error) {
+				if !tt.keywordHit {
+					return nil, nil, nil
+				}
+				res := makeHybridVectorResults(1)[0]
+				// BM25 results carry every property of the object.
+				return []*storobj.Object{{
+					Object: models.Object{ID: res.ID, Class: "TestClass", Properties: map[string]any{"title": "Item 0", "category": "a"}},
+					DocID:  *res.DocID,
+				}}, []float32{1}, nil
+			}
+			params := dto.GetParams{
+				ClassName:    "TestClass",
+				Properties:   tt.properties,
+				Pagination:   &filters.Pagination{Limit: 10},
+				HybridSearch: &searchparams.HybridSearch{Query: "q", Alpha: tt.alpha, Vector: []float32{1, 0, 0}},
+				GroupBy:      &searchparams.GroupBy{Property: "category", Groups: 3, ObjectsPerGroup: 2},
+			}
+
+			res, err := newHybridDepthTestExplorer(searcher).Hybrid(context.Background(), params)
+
+			require.NoError(t, err)
+			var got []string
+			for _, r := range res {
+				group := r.AdditionalProperties["group"].(*additional.Group)
+				assert.Equal(t, 2, group.Count)
+				got = append(got, group.GroupedBy.Value)
+			}
+			assert.Equal(t, []string{"a", "b", "c"}, got)
+			assert.Equal(t, tt.properties, params.Properties, "the caller's properties must not change")
+		})
+	}
 }
 
 // Helper function to create search results for testing
