@@ -653,3 +653,41 @@ func TestUpgrade_InProgressUntilCompressed(t *testing.T) {
 		5*time.Second, time.Millisecond, "once the upgrade returned")
 	require.True(t, idx.Compressed())
 }
+
+// Writes landing on the flat stage while the copy runs must reach the HNSW: an
+// Add behind the copy cursor must not be dropped with the flat bucket, and a
+// Delete of an already-copied vector must not be resurrected.
+func TestUpgrade_WritesDuringCopyReachHNSW(t *testing.T) {
+	vectors, _ := testinghelpers.RandomVecs(100, 0, 32)
+	env := newUpgradeTestEnv(t, t.TempDir(), "", vectors, flatUncompressed(), smallHNSWUserConfig())
+	const added, deleted = uint64(5), uint64(0)
+	for i, vec := range vectors {
+		if uint64(i) != added {
+			require.NoError(t, env.idx.Add(context.Background(), uint64(i), vec))
+		}
+	}
+
+	// the cursor has read every key, so both writes are behind it
+	env.upgrade(t, func(call int, ids []uint64) error {
+		if call != 1 {
+			return nil
+		}
+		require.NotContains(t, ids, added)
+		require.Contains(t, ids, deleted)
+		require.NoError(t, env.idx.Add(context.Background(), added, vectors[added]))
+		return env.idx.Delete(deleted)
+	})
+	require.True(t, env.idx.IsUpgraded(), "the upgrade must complete")
+
+	assertWrites := func(msg string) {
+		assert.Truef(t, env.idx.ContainsDoc(added), "%s: vector added during the copy is lost", msg)
+		assert.Falsef(t, env.idx.ContainsDoc(deleted), "%s: vector deleted during the copy is resurrected", msg)
+		res := env.search(t, [][]float32{vectors[added], vectors[deleted]}, 1, msg)
+		assert.Equalf(t, []uint64{added}, res[0], "%s: search for the added vector", msg)
+		assert.NotContainsf(t, res[1], deleted, "%s: search for the deleted vector", msg)
+	}
+	assertWrites("after the upgrade")
+	env.restart(t)
+	require.True(t, env.idx.IsUpgraded())
+	assertWrites("after a restart")
+}
