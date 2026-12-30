@@ -328,10 +328,23 @@ func TestGRPCSearchRequest(t *testing.T) {
 					Query:           "query",
 					FusionAlgorithm: common_filters.HybridRelativeScoreFusion,
 					NearTextParams: &searchparams.NearTextParams{
-						Limit:        10, // default
-						Values:       []string{"first and", "second", "query"},
-						MoveTo:       searchparams.ExploreMove{Force: 0.5, Values: []string{"first", "and second"}},
-						MoveAwayFrom: searchparams.ExploreMove{Force: 0.3, Values: []string{"second to last", "really last"}},
+						Limit:  10, // default
+						Values: []string{"first and", "second", "query"},
+						MoveTo: searchparams.ExploreMove{
+							Force:  0.5,
+							Values: []string{"first", "and second"},
+							Objects: []searchparams.ObjectMove{
+								{ID: UUID3, Beacon: crossref.NewLocalhost(classname, UUID3).String()},
+								{ID: UUID4, Beacon: crossref.NewLocalhost(classname, UUID4).String()},
+							},
+						},
+						MoveAwayFrom: searchparams.ExploreMove{
+							Force:  0.3,
+							Values: []string{"second to last", "really last"},
+							Objects: []searchparams.ObjectMove{
+								{ID: UUID4, Beacon: crossref.NewLocalhost(classname, UUID4).String()},
+							},
+						},
 					},
 				},
 

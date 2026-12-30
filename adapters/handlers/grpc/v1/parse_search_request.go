@@ -375,8 +375,8 @@ func (p *Parser) Search(req *pb.SearchRequest, config *config.Config) (dto.GetPa
 			out.HybridSearch.NearTextParams = &searchparams.NearTextParams{
 				Values:        nearTxt.Values,
 				Limit:         nearTxt.Limit,
-				MoveAwayFrom:  searchparams.ExploreMove{Force: nearTxt.MoveAwayFrom.Force, Values: nearTxt.MoveAwayFrom.Values},
-				MoveTo:        searchparams.ExploreMove{Force: nearTxt.MoveTo.Force, Values: nearTxt.MoveTo.Values},
+				MoveAwayFrom:  toSearchParamsMove(nearTxt.MoveAwayFrom),
+				MoveTo:        toSearchParamsMove(nearTxt.MoveTo),
 				TargetVectors: targetVectors,
 			}
 		}
@@ -1038,6 +1038,16 @@ func extractNearText(classname string, limit int, nearTextIn *pb.NearTextSearch,
 		nearText.WithDistance = true
 	}
 	return nearText, nil
+}
+
+// toSearchParamsMove converts a nearText move, including the objects to move
+// to or away from, into the move of a hybrid nearText sub-search.
+func toSearchParamsMove(move nearText2.ExploreMove) searchparams.ExploreMove {
+	out := searchparams.ExploreMove{Force: move.Force, Values: move.Values}
+	for _, obj := range move.Objects {
+		out.Objects = append(out.Objects, searchparams.ObjectMove(obj))
+	}
+	return out
 }
 
 func extractNearTextMove(classname string, Move *pb.NearTextSearch_Move) (nearText2.ExploreMove, error) {

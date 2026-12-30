@@ -135,6 +135,16 @@ type NearTextParams struct {
     TargetVectors []string
 }
 */
+// toNearTextMove converts the move of a hybrid nearText sub-search, including
+// the objects to move to or away from, into a nearText move.
+func toNearTextMove(move searchparams.ExploreMove) nearText2.ExploreMove {
+	out := nearText2.ExploreMove{Force: move.Force, Values: move.Values}
+	for _, obj := range move.Objects {
+		out.Objects = append(out.Objects, nearText2.ObjectMove(obj))
+	}
+	return out
+}
+
 // Do a nearText search.  The results will be used in the hybrid algorithm
 func nearTextSubSearch(ctx context.Context, e *Explorer, params dto.GetParams, targetVectors []string) ([]*search.Result, string, error) {
 	var subSearchParams nearText2.NearTextParams
@@ -145,14 +155,8 @@ func nearTextSubSearch(ctx context.Context, e *Explorer, params dto.GetParams, t
 	subSearchParams.Certainty = params.HybridSearch.NearTextParams.Certainty
 	subSearchParams.Distance = params.HybridSearch.NearTextParams.Distance
 	subSearchParams.Limit = params.HybridSearch.NearTextParams.Limit
-	subSearchParams.MoveTo.Force = params.HybridSearch.NearTextParams.MoveTo.Force
-	subSearchParams.MoveTo.Values = params.HybridSearch.NearTextParams.MoveTo.Values
-
-	// TODO objects
-
-	subSearchParams.MoveAwayFrom.Force = params.HybridSearch.NearTextParams.MoveAwayFrom.Force
-	subSearchParams.MoveAwayFrom.Values = params.HybridSearch.NearTextParams.MoveAwayFrom.Values
-	// TODO objects
+	subSearchParams.MoveTo = toNearTextMove(params.HybridSearch.NearTextParams.MoveTo)
+	subSearchParams.MoveAwayFrom = toNearTextMove(params.HybridSearch.NearTextParams.MoveAwayFrom)
 
 	subSearchParams.Network = params.HybridSearch.NearTextParams.Network
 

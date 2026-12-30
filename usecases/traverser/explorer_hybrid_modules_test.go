@@ -30,6 +30,7 @@ import (
 	"github.com/weaviate/weaviate/entities/searchparams"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/additional/rank"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/arguments/nearText"
 )
 
 // recordingModulesProvider records every call that runs additional
@@ -188,4 +189,62 @@ func TestExplorerHybridVectorSearchPassesModuleParamsToStore(t *testing.T) {
 			assert.True(t, vectorSearches[0].Vector)
 		})
 	}
+}
+
+// nearTextParamsProvider records the nearText params that the vector search
+// of a hybrid search turns into a vector.
+type nearTextParamsProvider struct {
+	*recordingModulesProvider
+	nearText *nearText.NearTextParams
+}
+
+func (p *nearTextParamsProvider) VectorFromSearchParam(ctx context.Context, className, targetVector, tenant,
+	param string, params any, findVectorFn modulecapabilities.FindVectorFn[[]float32],
+) ([]float32, error) {
+	p.nearText = params.(*nearText.NearTextParams)
+	return []float32{0.1, 0.2, 0.3}, nil
+}
+
+// The nearText sub-search of a hybrid search moves to and away from objects,
+// not only from concepts.
+func TestExplorerHybridNearTextMovesToAndAwayFromObjects(t *testing.T) {
+	searcher := &fakeVectorSearcher{}
+	searcher.vectorSearchFn = func(params dto.GetParams) ([]search.Result, error) {
+		return nil, nil
+	}
+	provider := &nearTextParamsProvider{
+		recordingModulesProvider: &recordingModulesProvider{fakeModulesProvider: &fakeModulesProvider{}},
+	}
+	explorer := newTestExplorer(searcher, provider)
+	params := dto.GetParams{
+		ClassName:  "TestClass",
+		Pagination: &filters.Pagination{Limit: 5},
+		HybridSearch: &searchparams.HybridSearch{
+			Query: "q", Alpha: 1,
+			NearTextParams: &searchparams.NearTextParams{
+				Values: []string{"q"},
+				MoveTo: searchparams.ExploreMove{
+					Force: 0.5, Values: []string{"to"},
+					Objects: []searchparams.ObjectMove{{ID: "id-to", Beacon: "beacon-to"}},
+				},
+				MoveAwayFrom: searchparams.ExploreMove{
+					Force:   0.3,
+					Objects: []searchparams.ObjectMove{{ID: "id-away", Beacon: "beacon-away"}},
+				},
+			},
+		},
+	}
+
+	_, err := explorer.GetClass(context.Background(), params)
+
+	require.NoError(t, err)
+	require.NotNil(t, provider.nearText)
+	assert.Equal(t, nearText.ExploreMove{
+		Force: 0.5, Values: []string{"to"},
+		Objects: []nearText.ObjectMove{{ID: "id-to", Beacon: "beacon-to"}},
+	}, provider.nearText.MoveTo)
+	assert.Equal(t, nearText.ExploreMove{
+		Force:   0.3,
+		Objects: []nearText.ObjectMove{{ID: "id-away", Beacon: "beacon-away"}},
+	}, provider.nearText.MoveAwayFrom)
 }
