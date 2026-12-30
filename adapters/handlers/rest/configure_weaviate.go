@@ -38,4 +38,10 @@ func configureFlags(api *operations.WeaviateAPI) {
 // The TLS configuration before HTTPS server starts.
 func configureTLS(tlsConfig *tls.Config) {
 	// Make all necessary changes to the TLS configuration here.
+
+	// The generated server.go (go-swagger < v0.37.0) pins CurvePreferences to
+	// P-256. Since Go 1.24 that list is the set of enabled key exchanges, so the
+	// pin disables X25519 and the hybrid post-quantum X25519MLKEM768. Reset it
+	// to restore Go's defaults.
+	tlsConfig.CurvePreferences = nil
 }
