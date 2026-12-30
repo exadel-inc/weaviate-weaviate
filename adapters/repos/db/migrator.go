@@ -1392,10 +1392,18 @@ func (m *Migrator) logMissingFilterableShard(shard ShardLike) *logrus.Entry {
 // will be used when needed.
 func (m *Migrator) AdjustFilterablePropSettings(ctx context.Context) error {
 	f2sm := newFilterableToSearchableMigrator(m)
-	if err := f2sm.migrate(ctx); err != nil {
-		return err
+	err := f2sm.migrate(ctx)
+	if err == nil {
+		err = f2sm.switchShardsToFallbackMode(ctx)
 	}
-	return f2sm.switchShardsToFallbackMode(ctx)
+	if err != nil {
+		return fmt.Errorf("%w (filterable-to-searchable migration state file: %s; skip flag: %s; "+
+			"the migration re-runs on every start until the skip flag exists. Fix the cause above, "+
+			"or, if the affected data was created before v1.19 and can be reindexed, create the empty "+
+			"skip flag file to skip the migration; if the state file is unreadable, inspect or remove it)",
+			err, f2sm.files.stateFileName, f2sm.files.flagFileName)
+	}
+	return nil
 }
 
 func (m *Migrator) WaitForStartup(ctx context.Context) error {

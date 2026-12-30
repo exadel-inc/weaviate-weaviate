@@ -1447,3 +1447,19 @@ func TestMigrator_ValidateVectorIndexConfigsUpdate_Collisions(t *testing.T) {
 		})
 	}
 }
+
+func TestAdjustFilterablePropSettingsErrorNamesStateAndSkipFlag(t *testing.T) {
+	rootPath := t.TempDir()
+	statePath := filepath.Join(rootPath, "migration1.19.filter2search.state")
+	flagPath := filepath.Join(rootPath, "migration1.19.filter2search.skip.flag")
+	require.NoError(t, os.WriteFile(statePath, []byte("not json"), 0o666))
+
+	logger := logrus.New()
+	m := &Migrator{db: &DB{config: Config{RootPath: rootPath}}, logger: logger}
+
+	err := m.AdjustFilterablePropSettings(context.Background())
+	require.ErrorContains(t, err, "loading migrated state")
+	require.ErrorContains(t, err, statePath)
+	require.ErrorContains(t, err, flagPath)
+	require.ErrorContains(t, err, "skip flag")
+}
