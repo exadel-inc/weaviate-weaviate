@@ -630,6 +630,8 @@ func TestRemoveSegmentsOfSurvivingWALs(t *testing.T) {
 		// the order deletions must happen in, where the case checks it: chunk 0 goes
 		// last, so an interrupted walk leaves a prefix and not a suffix
 		wantDeletionOrder []string
+		// segments given a staged twin hard-linked to them, as commit leaves them
+		linked []string
 	}{
 		{
 			name:      "removes the segment the WAL itself was written out to",
@@ -650,6 +652,26 @@ func TestRemoveSegmentsOfSurvivingWALs(t *testing.T) {
 			},
 			remaining:         nil,
 			wantDeletionOrder: []string{segment(3), segment(2), segment(1), segment(0)},
+		},
+		{
+			// a refusal or an interruption after chunk 0 leaves the WAL beside a
+			// segment that held the successor id before the run
+			name: "keeps a successor that is not linked to a staged twin",
+			files: map[string]int64{
+				wal: 3 << 20, segment(0): 1, segment(1): 1, segment(2): 1,
+			},
+			linked:    []string{segment(0), segment(1)},
+			remaining: []string{segment(2)},
+		},
+		{
+			// a crash after a refusal but before the staged chunk was removed
+			name: "keeps a successor whose staged twin is another file",
+			files: map[string]int64{
+				wal: 3 << 20, segment(0): 1, segment(1): 1,
+				segment(1) + DeleteMarkerSuffix: 1,
+			},
+			linked:    []string{segment(0)},
+			remaining: []string{segment(1)},
 		},
 		{
 			name: "stops at the first gap",
@@ -779,6 +801,11 @@ func TestRemoveSegmentsOfSurvivingWALs(t *testing.T) {
 			}
 			for _, name := range tt.absent {
 				files[name] = 1
+			}
+			for _, name := range tt.linked {
+				require.NoError(t, os.Link(filepath.Join(dir, name),
+					filepath.Join(dir, name+DeleteMarkerSuffix)))
+				files[name+DeleteMarkerSuffix] = 1
 			}
 
 			logger, hook := logrustest.NewNullLogger()
@@ -1103,7 +1130,7 @@ func TestRecoverFromWAL_SecondaryKeysDoNotDelayTheCut(t *testing.T) {
 	}
 }
 
-// A failure renaming a chunk into place abandons the chunks the commit had not
+// A failure linking a chunk into place abandons the chunks the commit had not
 // reached yet, and leaves the ones it had. The operator learns how many from the
 // log or not at all.
 func TestRecoverFromWAL_CommitFailureDiscardsTheRun(t *testing.T) {
@@ -1114,8 +1141,8 @@ func TestRecoverFromWAL_CommitFailureDiscardsTheRun(t *testing.T) {
 	baseID, err := parseSegmentTimestamp(wal)
 	require.NoError(t, err)
 
-	// the os.Stat check in commit finds a directory at chunk 1's committed name and
-	// refuses it once chunk 0 is renamed. GetFileWithSizes skips directories, so it
+	// the os.Link in commit finds a directory at chunk 1's committed name and
+	// refuses it once chunk 0 is linked. GetFileWithSizes skips directories, so it
 	// reaches neither the mount loop nor the cleanup walk.
 	require.NoError(t, os.Mkdir(chunkSegmentPath(dir, baseID, 1)+".db", 0o755))
 
@@ -1126,13 +1153,15 @@ func TestRecoverFromWAL_CommitFailureDiscardsTheRun(t *testing.T) {
 
 	require.Equal(t, []string{wal}, filesWithExt(t, dir, ".wal"),
 		"the WAL is unlinked only once every chunk is committed")
-	require.Empty(t, filesWithExt(t, dir, DeleteMarkerSuffix),
-		"the chunks the failed commit never reached go now, not on the next start")
+	require.Equal(t, []string{filepath.Base(chunkSegmentPath(dir, baseID, 0)) + ".db" + DeleteMarkerSuffix},
+		filesWithExt(t, dir, DeleteMarkerSuffix),
+		"the chunks the failed commit never reached go now, not on the next start; "+
+			"the committed chunk keeps its staged link, which marks it as the run's")
 
 	abandoned := entriesWithAction(hook, "lsm_recover_from_active_wal_abandoned")
 	require.Len(t, abandoned, 1)
 	require.Equal(t, 1, abandoned[0].Data["committed_chunks"],
-		"chunk 0 was renamed before chunk 1 failed, and the count is what says so")
+		"chunk 0 was linked before chunk 1 failed, and the count is what says so")
 	require.NotContains(t, abandoned[0].Message, "aside",
 		"moving the WAL aside is what makes the committed chunks permanent")
 }
@@ -1355,7 +1384,7 @@ func TestRecoverFromWAL_RewrittenKeysDoNotCutAChunk(t *testing.T) {
 	}
 }
 
-// A replay interrupted between two renames must leave a committed prefix, never
+// A replay interrupted between two links must leave a committed prefix, never
 // a suffix: the cleanup walk breaks at the first missing id, so chunks above a
 // gap would be mounted beside a WAL that is about to be replayed again.
 func TestRecoveredRunCommit(t *testing.T) {
@@ -1376,18 +1405,19 @@ func TestRecoveredRunCommit(t *testing.T) {
 		after      func(t *testing.T, dir string)
 	}{
 		{
-			// commit renames only; mounting has to wait until the WAL is gone
-			name: "renames every chunk and mounts none", chunks: 3,
-			wantDB: []int{0, 1, 2},
+			// commit links only; mounting has to wait until the WAL is gone, and the
+			// staged names stay as the run's proof of ownership until then
+			name: "links every chunk and mounts none", chunks: 3,
+			wantDB: []int{0, 1, 2}, wantStaged: []int{0, 1, 2},
 		},
 		{
-			name: "stops at the first chunk it cannot rename", chunks: 4,
+			name: "stops at the first chunk it cannot link", chunks: 4,
 			setup: func(t *testing.T, dir string, run *recoveredRun) {
 				require.NoError(t, os.Remove(run.stagedPaths[2]))
 			},
 			wantErr: "commit recovered segment",
 			// nothing above the gap: the committed ids stay a run from the WAL's own
-			wantDB: []int{0, 1}, wantStaged: []int{3},
+			wantDB: []int{0, 1}, wantStaged: []int{0, 1, 3},
 		},
 		{
 			name: "refuses an id a live segment already holds", chunks: 2,
@@ -1396,13 +1426,13 @@ func TestRecoveredRunCommit(t *testing.T) {
 					[]byte("live"), 0o666))
 			},
 			wantErr: "a segment already exists at that id",
-			// chunk 1's own staged file is never renamed, so it stays where it is
-			wantDB: []int{0, 1}, wantStaged: []int{1},
+			// chunk 1's own staged file is never linked, so it stays where it is
+			wantDB: []int{0, 1}, wantStaged: []int{0, 1},
 			after: func(t *testing.T, dir string) {
 				surviving, err := os.ReadFile(chunkSegmentPath(dir, walTimestamp, 1) + ".db")
 				require.NoError(t, err)
 				require.Equal(t, "live", string(surviving),
-					"the segment already at that id must not be renamed over")
+					"the segment already at that id must not be replaced")
 			},
 		},
 	}
@@ -1449,6 +1479,65 @@ func TestRecoveredRunCommit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A replay that meets a segment already holding one of its chunk ids refuses it,
+// and no later start may take that segment for a chunk of the run: it holds
+// committed data the WAL never had.
+func TestReplayKeepsCommittedSegmentAtOccupiedSuccessorID(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	b := openChunkTestBucket(t, dir, StrategyReplace, 0)
+	value := []byte(strings.Repeat("v", 64))
+	for _, key := range []string{"first", "second"} {
+		require.NoError(t, b.Put([]byte(key), value))
+	}
+	closeChunkTestBucket(t, ctx, b)
+	walName := filesWithExt(t, dir, ".wal")[0]
+	walPath := filepath.Join(dir, walName)
+	walBytes, err := os.ReadFile(walPath)
+	require.NoError(t, err)
+	walID, ok := canonicalSegmentTimestamp(walName)
+	require.True(t, ok)
+
+	// a separately committed segment at the id the replay's chunk 1 takes
+	incumbentDir := t.TempDir()
+	incumbent := openChunkTestBucket(t, incumbentDir, StrategyReplace, 0)
+	require.NoError(t, incumbent.Put([]byte("durable-key"), []byte("durable-value")))
+	require.NoError(t, incumbent.FlushAndSwitch())
+	closeChunkTestBucket(t, ctx, incumbent)
+	incumbentBytes, err := os.ReadFile(filepath.Join(incumbentDir,
+		filesWithExt(t, incumbentDir, ".db")[0]))
+	require.NoError(t, err)
+	incumbentPath := chunkSegmentPath(dir, walID, 1) + ".db"
+	require.NoError(t, os.WriteFile(incumbentPath, incumbentBytes, 0o600))
+
+	// a one-byte threshold cuts a chunk per record, so chunk 1 needs the taken id;
+	// every start refuses it, the retry as much as the first
+	for attempt := range 2 {
+		_, err = tryOpenChunkTestBucket(dir, StrategyReplace, 1)
+		require.ErrorContains(t, err, "a segment already exists at that id", "attempt %d", attempt)
+
+		got, err := os.ReadFile(incumbentPath)
+		require.NoError(t, err)
+		require.Equal(t, incumbentBytes, got,
+			"attempt %d: the segment already at the id must survive the refusal", attempt)
+		got, err = os.ReadFile(walPath)
+		require.NoError(t, err)
+		require.Equal(t, walBytes, got, "attempt %d", attempt)
+	}
+
+	// once the segment is moved out of the way, the WAL still recovers in full
+	require.NoError(t, os.Rename(incumbentPath, filepath.Join(incumbentDir, "moved-aside.db")))
+	b = openChunkTestBucket(t, dir, StrategyReplace, 1)
+	defer closeChunkTestBucket(t, ctx, b)
+	for _, key := range []string{"first", "second"} {
+		got, err := b.Get([]byte(key))
+		require.NoError(t, err)
+		require.Equal(t, value, got)
+	}
+	require.Empty(t, filesWithExt(t, dir, DeleteMarkerSuffix),
+		"a committed replay must not leave its staged links behind")
 }
 
 // Every chunk after the first must be stamped with a corpus that includes the

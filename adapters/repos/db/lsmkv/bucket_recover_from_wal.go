@@ -263,9 +263,9 @@ func (b *Bucket) writeOutReplay(run *recoveredRun, mt *Memtable, walPath string)
 	}
 
 	if err := run.commit(); err != nil {
-		// the chunks already renamed keep their final names, and discardStaged
-		// removes the staged spelling, which is no longer theirs
-		run.discardStaged(b.logger)
+		// the chunks already linked keep both names, so the next start can tell
+		// them from a segment that held its id before this run
+		run.discardUncommitted(b.logger)
 		b.logAbandonedReplay(walPath, run.committed, "commit the replay", err)
 		return errors.Wrapf(err, "commit the replay of write-ahead-log %q", walPath)
 	}
@@ -285,7 +285,7 @@ func (b *Bucket) logAbandonedReplay(walPath string, committed int, stage string,
 
 // recoveredRun collects the segments one WAL replay has written. Each is staged under
 // DeleteMarkerSuffix, which newSegmentGroup's mount loop deletes rather than opens, so
-// a replay interrupted before commit leaves nothing mounted. commit's rename loop is
+// a replay interrupted before commit leaves nothing mounted. commit's link loop is
 // itself interruptible, and removeSegmentsOfSurvivingWALs is what covers that window.
 type recoveredRun struct {
 	sg  *SegmentGroup
@@ -302,7 +302,7 @@ type recoveredRun struct {
 	// chunk would encode its block bounds against the corpus standing before it.
 	avgPropLength   float64
 	propLengthCount uint64
-	// committed counts the chunks already renamed into place; a commit that fails
+	// committed counts the chunks already linked into place; a commit that fails
 	// part-way leaves them on disk, and only the surviving WAL marks them provisional
 	committed int
 }
@@ -353,30 +353,34 @@ func (r *recoveredRun) discardStaged(logger logrus.FieldLogger) {
 	}
 }
 
-// commit renames every staged segment into place. The caller may dispose of the
+// commit links every staged segment into place. The caller may dispose of the
 // WAL only once this returns, because until then the run is indistinguishable
 // from one that never ran.
+//
+// The staged name stays as a second link to each committed chunk until the WAL is
+// unlinked. It is the run's proof of ownership: removeSegmentsOfSurvivingWALs
+// discards a segment above the WAL's own id only when it is the same file as its
+// staged twin, so a segment the run found already in place is never taken for one
+// of its chunks.
 func (r *recoveredRun) commit() error {
 	for _, staged := range r.stagedPaths {
 		final := strings.TrimSuffix(staged, DeleteMarkerSuffix)
 
 		// a chunk id is the WAL's id plus its position and nothing reserves those
 		// ids, so a clock that stepped back can leave a live segment where this run
-		// is about to write. os.Rename would replace it silently.
-		if _, err := os.Stat(final); err == nil {
-			return errors.Errorf("commit recovered segment %q: a segment already exists at that id", final)
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return errors.Wrapf(err, "look for an existing segment at %q", final)
-		}
-
-		if err := os.Rename(staged, final); err != nil {
+		// is about to write. os.Link refuses an existing name, where os.Rename would
+		// replace it silently.
+		if err := os.Link(staged, final); err != nil {
+			if errors.Is(err, fs.ErrExist) {
+				return errors.Errorf("commit recovered segment %q: a segment already exists at that id", final)
+			}
 			return errors.Wrapf(err, "commit recovered segment %q", final)
 		}
-		// counted on the rename, not the fsync below: the file already carries its
+		// counted on the link, not the fsync below: the file already carries its
 		// final name, so a failed fsync leaves it behind like any committed chunk
 		r.committed++
 
-		// each rename is durable before the next is issued, so an interrupted commit
+		// each link is durable before the next is issued, so an interrupted commit
 		// leaves a prefix of the run rather than an arbitrary subset of it. The next
 		// start's cleanup walk relies on that to stop at the first missing id.
 		if err := diskio.Fsync(r.dir); err != nil {
@@ -385,6 +389,14 @@ func (r *recoveredRun) commit() error {
 	}
 
 	return nil
+}
+
+// discardUncommitted removes the staged chunks commit did not link into place. The
+// staged names of the committed ones stay, because only they tell the next start's
+// cleanup walk which segments this run wrote.
+func (r *recoveredRun) discardUncommitted(logger logrus.FieldLogger) {
+	uncommitted := recoveredRun{stagedPaths: r.stagedPaths[r.committed:]}
+	uncommitted.discardStaged(logger)
 }
 
 // segmentIDs names the segments the run committed.
@@ -506,6 +518,10 @@ func (b *Bucket) recoverFromWAL(sg *SegmentGroup, fname string, walSize int64,
 		if err := cl.delete(); err != nil {
 			return errors.Wrap(err, "delete commit log file")
 		}
+
+		// with the WAL gone the chunks are committed and the staged links prove
+		// nothing; one left behind is deleted by the next start's mount loop
+		run.discardStaged(b.logger)
 
 		if err := run.mount(); err != nil {
 			// the log is already unlinked, so an operator looking for it finds
