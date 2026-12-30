@@ -240,3 +240,54 @@ func Test_CompressCenteredRQ1SurvivesRestart(t *testing.T) {
 			"restored index must return the same results as before the restart")
 	}
 }
+
+// RQ does not support hamming, so compression fails permanently. The index
+// must stop asking to be upgraded instead of being retried on every queue
+// tick, and ask again once the config is updated.
+func Test_CompressRQ1FailureStopsUpgradeUntilConfigChange(t *testing.T) {
+	for _, centering := range []bool{true, false} {
+		t.Run(map[bool]string{true: "centered", false: "uncentered"}[centering], func(t *testing.T) {
+			ctx := context.Background()
+			vectors := biasedUnitVecs(200, 32, 5)
+			logger, _ := test.NewNullLogger()
+			tempDir := t.TempDir()
+
+			uc := ent.UserConfig{}
+			uc.SetDefaults()
+			uc.VectorCacheMaxObjects = 10e12
+			uc.RQ = ent.RQConfig{Enabled: true, Bits: 1, Centering: centering, TrainingLimit: 100}
+
+			index, err := New(indexConfig("rq1-hamming", tempDir, logger, vectors, distancer.NewHammingProvider()),
+				uc, cyclemanager.NewCallbackGroupNoop(), testinghelpers.NewDummyStoreFromFolder(tempDir, t))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = index.Shutdown(context.Background()) })
+			index.PostStartup(ctx)
+
+			for id := range vectors {
+				// the uncentered rq compressor is initialized on insert, where
+				// the unsupported distance surfaces once
+				_ = index.Add(ctx, uint64(id), vectors[id])
+			}
+
+			shouldUpgrade, _ := index.ShouldUpgrade()
+			require.True(t, shouldUpgrade)
+
+			var wg sync.WaitGroup
+			wg.Add(1)
+			require.NoError(t, index.Upgrade(wg.Done))
+			wg.Wait()
+
+			require.False(t, index.Upgraded())
+			shouldUpgrade, _ = index.ShouldUpgrade()
+			assert.False(t, shouldUpgrade, "a failed compression must not be retried")
+
+			// with async indexing the queue, not the config update, compresses
+			index.asyncIndexingEnabled = true
+			wg.Add(1)
+			require.NoError(t, index.UpdateUserConfig(uc, wg.Done))
+			wg.Wait()
+			shouldUpgrade, _ = index.ShouldUpgrade()
+			assert.True(t, shouldUpgrade, "a config update must allow another attempt")
+		})
+	}
+}

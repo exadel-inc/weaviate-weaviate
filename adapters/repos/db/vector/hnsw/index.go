@@ -184,6 +184,10 @@ type hnsw struct {
 	// compressing spans Upgrade() through compressThenCallback completion;
 	// HaltForTransfer reads it via UpgradeInProgress() to defer a replica movement.
 	compressing atomic.Bool
+	// compressionFailed is set when a deferred compression fails. ShouldUpgrade
+	// reports false while it is set so the queue does not retry a permanent
+	// failure on every tick; UpdateUserConfig clears it.
+	compressionFailed atomic.Bool
 	// compressWg tracks the compression goroutine so Shutdown can wait for it
 	compressWg   sync.WaitGroup
 	doNotRescore bool
@@ -992,8 +996,8 @@ func (h *hnsw) iterateMulti(fn func(docID uint64) bool) {
 func (h *hnsw) ShouldUpgrade() (bool, int) {
 	h.compressActionLock.RLock()
 	defer h.compressActionLock.RUnlock()
-	// Don't upgrade if cache is not prefilled yet
-	if !h.cachePrefilled.Load() {
+	// Don't upgrade if cache is not prefilled yet or the last attempt failed
+	if !h.cachePrefilled.Load() || h.compressionFailed.Load() {
 		return false, 0
 	}
 	if h.sqConfig.Enabled {

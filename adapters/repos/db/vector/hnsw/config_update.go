@@ -144,6 +144,7 @@ func (h *hnsw) UpdateUserConfig(updated config.VectorIndexConfig, callback func(
 	h.sqConfig = parsed.SQ
 	h.bqConfig = parsed.BQ
 	h.rqConfig = parsed.RQ
+	h.compressionFailed.Store(false)
 	h.compressActionLock.Unlock()
 	if h.asyncIndexingEnabled {
 		callback()
@@ -213,11 +214,12 @@ func (h *hnsw) compressThenCallback(callback func()) {
 		RQ: h.rqConfig,
 	}
 	if err := h.compress(uc); err != nil {
+		h.compressionFailed.Store(true)
 		h.logger.WithFields(logrus.Fields{
 			"action":     "compress",
 			"shard":      h.shardName,
 			"collection": h.className,
-		}).WithError(err).Error("vector compression failed")
+		}).WithError(err).Error("vector compression failed, not retrying until the config changes")
 		return
 	}
 	h.logger.WithFields(logrus.Fields{
