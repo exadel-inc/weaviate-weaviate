@@ -2228,6 +2228,27 @@ func TestHybridWithSort(t *testing.T) {
 	resolver.AssertFailToResolve(t, query, "hybrid search is not compatible with sort")
 }
 
+func TestNegativeOffset(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		query string
+		err   string
+	}{
+		{"hybrid", `{Get{SomeAction(limit:2,offset:-1,hybrid:{query:"apple",vector:[0.1,0.2,0.3],alpha:0.5}){intField}}}`, "offset must not be negative, got -1"},
+		{"nearVector", `{Get{SomeAction(limit:2,offset:-1,nearVector:{vector:[0.1,0.2,0.3]}){intField}}}`, "offset must not be negative, got -1"},
+		{"where", `{Get{SomeAction(limit:2,offset:-1,where:{path:["name"],operator:Equal,valueText:"x"}){intField}}}`, "offset must not be negative, got -1"},
+		{"bm25", `{Get{SomeAction(offset:-2,bm25:{query:"apple"}){intField}}}`, "offset must not be negative, got -2"},
+		{"no limit", `{Get{SomeAction(offset:-1){intField}}}`, "offset must not be negative, got -1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resolver := newMockResolverWithNoModules()
+			resolver.AssertFailToResolve(t, tt.query, tt.err)
+		})
+	}
+}
+
 func TestHybridWithTargets(t *testing.T) {
 	t.Parallel()
 	resolver := newMockResolverWithNoModules()
