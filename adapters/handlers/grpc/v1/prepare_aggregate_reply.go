@@ -31,11 +31,27 @@ type AggregateReplier struct {
 	// beacon doesn't leak the caller's "<ns>:" through aggregation. nil =
 	// no strip (NS-disabled / unauth contexts).
 	principal *models.Principal
+	// requested holds the aggregators asked for per property; the text and
+	// boolean results carry every value, so it filters them down. nil, or a
+	// property missing from it, means no filtering.
+	requested map[string]map[string]bool
 }
 
 func NewAggregateReplier(principal *models.Principal, authorizedGetClass classGetterWithAuthzFunc, params *aggregation.Params) *AggregateReplier {
+	var requested map[string]map[string]bool
+	if params != nil {
+		requested = make(map[string]map[string]bool, len(params.Properties))
+		for _, prop := range params.Properties {
+			aggs := make(map[string]bool, len(prop.Aggregators))
+			for _, agg := range prop.Aggregators {
+				aggs[agg.Type] = true
+			}
+			requested[string(prop.Name)] = aggs
+		}
+	}
 	return &AggregateReplier{
 		principal: principal,
+		requested: requested,
 		authorizedGetDataTypeOfProp: func(propName string) (string, error) {
 			class, err := authorizedGetClass(string(params.ClassName))
 			if err != nil {
@@ -238,13 +254,13 @@ func (r *AggregateReplier) parseAggregationResult(propertyName string, property 
 			}, nil
 		}
 	case aggregation.PropertyTypeText:
-		textAggregation := parseTextAggregation(property.SchemaType, property.TextAggregation)
+		textAggregation := parseTextAggregation(property.SchemaType, property.TextAggregation, r.isRequested(propertyName))
 		return &pb.AggregateReply_Aggregations_Aggregation{
 			Property:    propertyName,
 			Aggregation: &pb.AggregateReply_Aggregations_Aggregation_Text_{Text: textAggregation},
 		}, nil
 	case aggregation.PropertyTypeBoolean:
-		booleanAggregation := parseBooleanAggregation(property.SchemaType, property.BooleanAggregation)
+		booleanAggregation := parseBooleanAggregation(property.SchemaType, property.BooleanAggregation, r.isRequested(propertyName))
 		return &pb.AggregateReply_Aggregations_Aggregation{
 			Property:    propertyName,
 			Aggregation: &pb.AggregateReply_Aggregations_Aggregation_Boolean_{Boolean: booleanAggregation},
@@ -337,9 +353,21 @@ func parseIntegerAggregation(schemaType string, in map[string]interface{}) (*pb.
 	return number, nil
 }
 
-func parseTextAggregation(schemaType string, in aggregation.Text) *pb.AggregateReply_Aggregations_Aggregation_Text {
-	var topOccurences *pb.AggregateReply_Aggregations_Aggregation_Text_TopOccurrences
-	if len(in.Items) > 0 {
+// isRequested returns a predicate reporting whether an aggregator was asked
+// for on the given property.
+func (r *AggregateReplier) isRequested(propertyName string) func(aggregation.Aggregator) bool {
+	aggs, ok := r.requested[propertyName]
+	return func(agg aggregation.Aggregator) bool {
+		return !ok || aggs[agg.Type]
+	}
+}
+
+func parseTextAggregation(schemaType string, in aggregation.Text, requested func(aggregation.Aggregator) bool) *pb.AggregateReply_Aggregations_Aggregation_Text {
+	out := &pb.AggregateReply_Aggregations_Aggregation_Text{Type: &schemaType}
+	if requested(aggregation.CountAggregator) {
+		out.Count = ptInt64(in.Count)
+	}
+	if len(in.Items) > 0 && requested(aggregation.NewTopOccurrencesAggregator(nil)) {
 		items := make([]*pb.AggregateReply_Aggregations_Aggregation_Text_TopOccurrences_TopOccurrence, len(in.Items))
 		for i := range in.Items {
 			items[i] = &pb.AggregateReply_Aggregations_Aggregation_Text_TopOccurrences_TopOccurrence{
@@ -347,25 +375,29 @@ func parseTextAggregation(schemaType string, in aggregation.Text) *pb.AggregateR
 				Occurs: int64(in.Items[i].Occurs),
 			}
 		}
-		topOccurences = &pb.AggregateReply_Aggregations_Aggregation_Text_TopOccurrences{Items: items}
+		out.TopOccurences = &pb.AggregateReply_Aggregations_Aggregation_Text_TopOccurrences{Items: items}
 	}
-	return &pb.AggregateReply_Aggregations_Aggregation_Text{
-		Count:         ptInt64(in.Count),
-		Type:          &schemaType,
-		TopOccurences: topOccurences,
-	}
+	return out
 }
 
-func parseBooleanAggregation(schemaType string, in aggregation.Boolean) *pb.AggregateReply_Aggregations_Aggregation_Boolean {
-	// TODO: check if it was requested
-	return &pb.AggregateReply_Aggregations_Aggregation_Boolean{
-		Count:           ptInt64(in.Count),
-		Type:            &schemaType,
-		TotalTrue:       ptInt64(in.TotalTrue),
-		TotalFalse:      ptInt64(in.TotalFalse),
-		PercentageTrue:  &in.PercentageTrue,
-		PercentageFalse: &in.PercentageFalse,
+func parseBooleanAggregation(schemaType string, in aggregation.Boolean, requested func(aggregation.Aggregator) bool) *pb.AggregateReply_Aggregations_Aggregation_Boolean {
+	out := &pb.AggregateReply_Aggregations_Aggregation_Boolean{Type: &schemaType}
+	if requested(aggregation.CountAggregator) {
+		out.Count = ptInt64(in.Count)
 	}
+	if requested(aggregation.TotalTrueAggregator) {
+		out.TotalTrue = ptInt64(in.TotalTrue)
+	}
+	if requested(aggregation.TotalFalseAggregator) {
+		out.TotalFalse = ptInt64(in.TotalFalse)
+	}
+	if requested(aggregation.PercentageTrueAggregator) {
+		out.PercentageTrue = &in.PercentageTrue
+	}
+	if requested(aggregation.PercentageFalseAggregator) {
+		out.PercentageFalse = &in.PercentageFalse
+	}
+	return out
 }
 
 func parseDateAggregation(schemaType string, in map[string]interface{}) (*pb.AggregateReply_Aggregations_Aggregation_Date, error) {
