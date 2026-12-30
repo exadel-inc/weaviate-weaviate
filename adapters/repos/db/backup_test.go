@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -220,6 +221,25 @@ func TestListInactiveLSMFiles(t *testing.T) {
 			},
 		},
 		{
+			name: "runtime-reindex residue no record names is skipped",
+			setup: func(t *testing.T, lsmDir string) {
+				for _, name := range []string{
+					"property_body_searchable",
+					"property_body_searchable__retokenize_backup_2",
+					"property_body_searchable__retokenize_ingest_3",
+					"property_body_searchable___del",
+					// another store's displaced dir is recovered on load, not residue
+					"dimensions___del",
+				} {
+					mkSidecarDir(t, lsmDir, name)
+				}
+			},
+			expected: []string{
+				"dimensions___del/segment-0.db",
+				"property_body_searchable/segment-0.db",
+			},
+		},
+		{
 			name:     "nonexistent lsm dir returns nil",
 			setup:    func(t *testing.T, lsmDir string) {},
 			expected: nil,
@@ -233,7 +253,8 @@ func TestListInactiveLSMFiles(t *testing.T) {
 
 			tc.setup(t, lsmDir)
 
-			got, err := listInactiveLSMFiles(lsmDir, rootDir)
+			logger, _ := tlog.NewNullLogger()
+			got, err := listInactiveLSMFiles(lsmDir, rootDir, logger)
 			require.NoError(t, err)
 
 			// Normalize to sorted relative paths for comparison.
@@ -252,6 +273,56 @@ func TestListInactiveLSMFiles(t *testing.T) {
 			assert.Equal(t, expected, got)
 		})
 	}
+}
+
+func TestListInactiveLSMFilesKeepsResidueARecordMayName(t *testing.T) {
+	const (
+		canonical = "property_body_searchable"
+		staged    = "property_body_searchable__retokenize_ingest_3"
+		sidecar   = "property_body_searchable__retokenize_reindex_3"
+		stale     = "property_body_searchable__retokenize_backup_2"
+	)
+	bucketDirsListed := func(t *testing.T, rootDir, lsmDir string) []string {
+		t.Helper()
+		logger, _ := tlog.NewNullLogger()
+		files, err := listInactiveLSMFiles(lsmDir, rootDir, logger)
+		require.NoError(t, err)
+		var dirs []string
+		for _, f := range files {
+			dir := filepath.Base(filepath.Dir(f))
+			if !strings.Contains(f, migrationsDir) && !slices.Contains(dirs, dir) {
+				dirs = append(dirs, dir)
+			}
+		}
+		sort.Strings(dirs)
+		return dirs
+	}
+	setup := func(t *testing.T) (rootDir, lsmDir string) {
+		rootDir = t.TempDir()
+		lsmDir = filepath.Join(rootDir, "lsm")
+		for _, name := range []string{canonical, staged, sidecar, stale} {
+			mkSidecarDir(t, lsmDir, name)
+		}
+		return rootDir, lsmDir
+	}
+
+	t.Run("an in-flight migration's dirs are kept, superseded ones are not", func(t *testing.T) {
+		rootDir, lsmDir := setup(t)
+		mkMigrationRecordAt(t, lsmDir, "shard-1__node-0", StrategyCodeSearchableRetokenize, 3,
+			map[string]string{"body": staged}, map[string]string{"body": canonical}, MigrationStateIterating)
+
+		assert.Equal(t, []string{canonical, staged, sidecar}, bucketDirsListed(t, rootDir, lsmDir))
+	})
+
+	t.Run("an unreadable record keeps every dir", func(t *testing.T) {
+		rootDir, lsmDir := setup(t)
+		recordsDir := filepath.Join(lsmDir, migrationsDir, "records")
+		require.NoError(t, os.MkdirAll(recordsDir, 0o755))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(recordsDir, "3_searchable_retokenize_shard-1__node-0.json"), []byte("{"), 0o644))
+
+		assert.Equal(t, []string{canonical, stale, staged, sidecar}, bucketDirsListed(t, rootDir, lsmDir))
+	})
 }
 
 func TestListInactiveShardFiles(t *testing.T) {
@@ -689,7 +760,7 @@ func TestBackupInactiveShardKeepsAnInterruptedCompaction(t *testing.T) {
 		require.NoError(t, os.Rename(file, file+".1"+lsmkv.DeleteMarkerSuffix))
 	}
 
-	files, err := listInactiveLSMFiles(lsmDir, rootDir)
+	files, err := listInactiveLSMFiles(lsmDir, rootDir, logger)
 	require.NoError(t, err)
 	restoreDir := t.TempDir()
 	for _, file := range files {
