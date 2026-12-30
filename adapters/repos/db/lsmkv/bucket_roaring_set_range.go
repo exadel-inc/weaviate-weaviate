@@ -26,9 +26,9 @@ import (
 )
 
 // ErrRangeableRepUnpopulatedAfterRebuild is returned by
-// RebuildRangeableSegmentInMemory when the rebuilt rep is empty but disk
-// segments exist; publication is refused and the bucket keeps serving from
-// disk.
+// RebuildRangeableSegmentInMemory when the rebuilt rep is empty, with no
+// folded tombstones to explain it, but disk segments exist; publication is
+// refused and the bucket keeps serving from disk.
 var ErrRangeableRepUnpopulatedAfterRebuild = errors.New(
 	"rangeable in-memory rebuild produced an empty representation while disk segments " +
 		"exist; leaving disk-serving in place",
@@ -94,8 +94,9 @@ func (b *Bucket) ReaderRoaringSetRange() ReaderRoaringSetRange {
 	if b.keepSegmentsInMemory {
 		// Boot-time population has no install-time gate, so this path still
 		// needs the per-read check; checking emptiness first keeps the hot
-		// path to one IsUnpopulated() call under the rep's RLock.
-		if b.disk.roaringSetRangeSegmentInMemory.IsUnpopulated() {
+		// path to one IsNeverPopulated() call under the rep's RLock. A rep
+		// emptied by deletes folded their tombstones and is trusted.
+		if b.disk.roaringSetRangeSegmentInMemory.IsNeverPopulated() {
 			if n := b.disk.roaringSetRangeDiskSegmentCount(); n > 0 {
 				b.rangeableFallbackWarnOnce.Do(func() {
 					b.logger.WithField("bucket", b.dir).Warnf(
@@ -105,8 +106,7 @@ func (b *Bucket) ReaderRoaringSetRange() ReaderRoaringSetRange {
 							"repair it.", n,
 					)
 				})
-				// Benign TOCTOU: the rep only empties via mass-delete, and the
-				// disk path is a correct superset either way.
+				// Benign TOCTOU: the disk path is a correct superset either way.
 				return b.readerRoaringSetRangeFromSegments()
 			}
 		}
@@ -221,16 +221,16 @@ func (b *Bucket) RebuildRangeableSegmentInMemory(ctx context.Context) error {
 	}
 
 	// Gate publication on the same discriminant the per-read path uses,
-	// evaluated once here: a rep that folds empty while disk segments exist
-	// isn't trustworthy, so refuse to publish rather than advertise
-	// memory-serving for a rep that doesn't mirror disk.
-	if rep.IsUnpopulated() {
+	// evaluated once here: a rep that folds empty without any tombstone while
+	// disk segments exist isn't trustworthy, so refuse to publish rather than
+	// advertise memory-serving for a rep that doesn't mirror disk. A rep
+	// emptied by deletes (all rows deleted) is healthy and publishes.
+	if rep.IsNeverPopulated() {
 		if n := b.disk.roaringSetRangeDiskSegmentCount(); n > 0 {
 			b.logger.WithField("bucket", b.dir).Warnf(
 				"rangeable in-memory rebuild produced an empty representation while "+
 					"%d disk segment(s) exist; leaving disk-serving in place instead of "+
-					"activating in-memory acceleration. May indicate mass deletion or a "+
-					"rep-population gap.", n,
+					"activating in-memory acceleration. May indicate a rep-population gap.", n,
 			)
 			return fmt.Errorf("%w (bucket=%s)", ErrRangeableRepUnpopulatedAfterRebuild, filepath.Base(b.dir))
 		}

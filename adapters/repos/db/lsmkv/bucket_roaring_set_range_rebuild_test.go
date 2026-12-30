@@ -492,10 +492,10 @@ func (c *recordingAllocChecker) CheckAlloc(int64) error {
 	return nil
 }
 
-// TestRebuildRangeable_EmptyRepWithDiskSegments_DoesNotPublish pins
-// weaviate/weaviate#12215: a rebuild whose rep folds empty while disk
-// segments exist (e.g. all rows deleted) must not publish.
-func TestRebuildRangeable_EmptyRepWithDiskSegments_DoesNotPublish(t *testing.T) {
+// TestRebuildRangeable_AllDeletedWithDiskSegments_Publishes pins that a
+// rebuild whose rep folds empty because every row was deleted is a healthy
+// empty property: it publishes and serves from memory without a WARN.
+func TestRebuildRangeable_AllDeletedWithDiskSegments_Publishes(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	b, hook := createTestBucketRoaringSetRangeWithHook(t, ctx, dir, false)
@@ -510,14 +510,12 @@ func TestRebuildRangeable_EmptyRepWithDiskSegments_DoesNotPublish(t *testing.T) 
 	require.NoError(t, b.FlushAndSwitch())
 	require.Equal(t, 2, b.disk.Len())
 
-	err := b.RebuildRangeableSegmentInMemory(ctx)
-	require.ErrorIs(t, err, ErrRangeableRepUnpopulatedAfterRebuild)
-	assert.False(t, b.rangeableRepRebuilt.Load(), "an unpopulated rep with disk segments must not publish")
+	require.NoError(t, b.RebuildRangeableSegmentInMemory(ctx))
+	assert.True(t, b.rangeableRepRebuilt.Load(), "an all-deleted rep must publish")
+	assert.True(t, b.disk.roaringSetRangeSegmentInMemory.IsUnpopulated())
 
-	require.Equal(t, 1, countLogLevel(hook, logrus.WarnLevel), "the disk-serving diagnostic must be logged")
-	assert.Contains(t, hook.LastEntry().Message, "leaving disk-serving in place")
-
-	assert.Empty(t, readEqual(t, b, 1), "disk-path read must still return the correct (empty) result")
+	assert.Empty(t, readEqual(t, b, 1))
+	assert.Zero(t, countLogLevel(hook, logrus.WarnLevel))
 }
 
 // deleteAllRangeableCursor deletes every docID in the given bitmap, used
