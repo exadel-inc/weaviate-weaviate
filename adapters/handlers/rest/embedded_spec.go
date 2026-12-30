@@ -10388,7 +10388,8 @@ func init() {
             "gse",
             "kagome_kr",
             "kagome_ja",
-            "gse_ch"
+            "gse_ch",
+            "gse_ch_search"
           ]
         }
       }
@@ -11077,7 +11078,8 @@ func init() {
             "gse",
             "kagome_kr",
             "kagome_ja",
-            "gse_ch"
+            "gse_ch",
+            "gse_ch_search"
           ]
         }
       }
@@ -13009,7 +13011,8 @@ func init() {
             "gse",
             "kagome_kr",
             "kagome_ja",
-            "gse_ch"
+            "gse_ch",
+            "gse_ch_search"
           ]
         }
       }
@@ -24201,7 +24204,8 @@ func init() {
             "gse",
             "kagome_kr",
             "kagome_ja",
-            "gse_ch"
+            "gse_ch",
+            "gse_ch_search"
           ]
         }
       }
@@ -25085,7 +25089,8 @@ func init() {
             "gse",
             "kagome_kr",
             "kagome_ja",
-            "gse_ch"
+            "gse_ch",
+            "gse_ch_search"
           ]
         }
       }
@@ -27038,7 +27043,8 @@ func init() {
             "gse",
             "kagome_kr",
             "kagome_ja",
-            "gse_ch"
+            "gse_ch",
+            "gse_ch_search"
           ]
         }
       }

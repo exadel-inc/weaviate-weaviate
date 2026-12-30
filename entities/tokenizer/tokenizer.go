@@ -170,7 +170,7 @@ func init_gse_ch() error {
 		}
 		gseTokenizerCh = &seg
 		UseGseCh = true
-		Tokenizations = append(Tokenizations, models.PropertyTokenizationGseCh)
+		Tokenizations = append(Tokenizations, models.PropertyTokenizationGseCh, models.PropertyTokenizationGseChSearch)
 		monitoring.GetMetrics().TokenizerInitializeDuration.WithLabelValues(models.PropertyTokenizationGseCh).Observe(time.Since(startTime).Seconds())
 	}
 	return nil
@@ -248,6 +248,11 @@ func resolveTokenizer(tokenization string, class string) (fn func(string, []stri
 			return nil, false
 		}
 		return tokenizeGseCh, true
+	case models.PropertyTokenizationGseChSearch:
+		if !UseGseCh {
+			return nil, false
+		}
+		return tokenizeGseChSearch, true
 	case models.PropertyTokenizationKagomeKr:
 		if custom, ok := customTokenizers.Load(class); ok && custom.(*KagomeTokenizers).Korean != nil {
 			return func(in string, dst []string) []string {
@@ -425,6 +430,15 @@ func tokenizeGseCh(in string, dst []string) []string {
 	gseLock.Lock()
 	defer gseLock.Unlock()
 	return appendNonEmpty(dst, gseTokenizerCh.CutAll(in))
+}
+
+// tokenizeGseChSearch uses the gse tokenizer in search mode with HMM to tokenize
+// Chinese. Unlike CutAll it keeps words missing from the dictionary (names,
+// numbers) whole instead of splitting them into single characters.
+func tokenizeGseChSearch(in string, dst []string) []string {
+	gseLock.Lock()
+	defer gseLock.Unlock()
+	return appendNonEmpty(dst, gseTokenizerCh.CutSearch(in, true))
 }
 
 func initializeKagomeTokenizerKr(userDict *models.TokenizerUserDictConfig) (*kagomeTokenizer.Tokenizer, error) {

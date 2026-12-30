@@ -34,6 +34,7 @@ var AllTokenizations = []string{
 	models.PropertyTokenizationKagomeKr,
 	models.PropertyTokenizationKagomeJa,
 	models.PropertyTokenizationGseCh,
+	models.PropertyTokenizationGseChSearch,
 }
 
 // validTokenizationsSet is a set built from AllTokenizations for O(1)

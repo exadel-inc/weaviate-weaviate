@@ -32,6 +32,7 @@ func TestIsValidTokenization(t *testing.T) {
 		{"kagome_kr", models.PropertyTokenizationKagomeKr, true},
 		{"kagome_ja", models.PropertyTokenizationKagomeJa, true},
 		{"gse_ch", models.PropertyTokenizationGseCh, true},
+		{"gse_ch_search", models.PropertyTokenizationGseChSearch, true},
 		{"empty", "", false},
 		{"unknown", "wat", false},
 		{"case-sensitive", "WORD", false},
@@ -46,7 +47,7 @@ func TestIsValidTokenization(t *testing.T) {
 }
 
 func TestAllTokenizationsContainsAllModelConstants(t *testing.T) {
-	// All 9 tokenization constants exported by models must appear in
+	// All 10 tokenization constants exported by models must appear in
 	// AllTokenizations. This guards against drift when a new constant
 	// is added to entities/models/property.go.
 	want := []string{
@@ -59,6 +60,7 @@ func TestAllTokenizationsContainsAllModelConstants(t *testing.T) {
 		models.PropertyTokenizationKagomeKr,
 		models.PropertyTokenizationKagomeJa,
 		models.PropertyTokenizationGseCh,
+		models.PropertyTokenizationGseChSearch,
 	}
 	if len(AllTokenizations) != len(want) {
 		t.Fatalf("AllTokenizations length = %d, want %d", len(AllTokenizations), len(want))

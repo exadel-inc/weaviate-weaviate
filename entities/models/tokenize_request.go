@@ -46,7 +46,7 @@ type TokenizeRequest struct {
 
 	// The tokenization method to apply.
 	// Required: true
-	// Enum: [word lowercase whitespace field trigram gse kagome_kr kagome_ja gse_ch]
+	// Enum: [word lowercase whitespace field trigram gse kagome_kr kagome_ja gse_ch gse_ch_search]
 	Tokenization *string `json:"tokenization"`
 }
 
@@ -127,7 +127,7 @@ var tokenizeRequestTypeTokenizationPropEnum []interface{}
 
 func init() {
 	var res []string
-	if err := json.Unmarshal([]byte(`["word","lowercase","whitespace","field","trigram","gse","kagome_kr","kagome_ja","gse_ch"]`), &res); err != nil {
+	if err := json.Unmarshal([]byte(`["word","lowercase","whitespace","field","trigram","gse","kagome_kr","kagome_ja","gse_ch","gse_ch_search"]`), &res); err != nil {
 		panic(err)
 	}
 	for _, v := range res {
@@ -163,6 +163,9 @@ const (
 
 	// TokenizeRequestTokenizationGseCh captures enum value "gse_ch"
 	TokenizeRequestTokenizationGseCh string = "gse_ch"
+
+	// TokenizeRequestTokenizationGseChSearch captures enum value "gse_ch_search"
+	TokenizeRequestTokenizationGseChSearch string = "gse_ch_search"
 )
 
 // prop value enum

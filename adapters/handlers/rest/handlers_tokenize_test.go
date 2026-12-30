@@ -664,6 +664,14 @@ func TestHandleGenericTokenizeGSE(t *testing.T) {
 			},
 			wantIndexed: []string{"施", "氏", "食", "狮", "史"},
 		},
+		{
+			name: "gse_ch_search Chinese tokenization keeps names whole",
+			body: &models.TokenizeRequest{
+				Text:         strPtr("市委书记刘捷"),
+				Tokenization: strPtr("gse_ch_search"),
+			},
+			wantIndexed: []string{"市委", "书记", "市委书记", "刘捷"},
+		},
 	}
 
 	for _, tt := range tests {

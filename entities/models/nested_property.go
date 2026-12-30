@@ -57,7 +57,7 @@ type NestedProperty struct {
 	TextAnalyzer *TextAnalyzerConfig `json:"textAnalyzer,omitempty"`
 
 	// tokenization
-	// Enum: [word lowercase whitespace field trigram gse kagome_kr kagome_ja gse_ch]
+	// Enum: [word lowercase whitespace field trigram gse kagome_kr kagome_ja gse_ch gse_ch_search]
 	Tokenization string `json:"tokenization,omitempty"`
 }
 
@@ -132,7 +132,7 @@ var nestedPropertyTypeTokenizationPropEnum []interface{}
 
 func init() {
 	var res []string
-	if err := json.Unmarshal([]byte(`["word","lowercase","whitespace","field","trigram","gse","kagome_kr","kagome_ja","gse_ch"]`), &res); err != nil {
+	if err := json.Unmarshal([]byte(`["word","lowercase","whitespace","field","trigram","gse","kagome_kr","kagome_ja","gse_ch","gse_ch_search"]`), &res); err != nil {
 		panic(err)
 	}
 	for _, v := range res {
@@ -168,6 +168,9 @@ const (
 
 	// NestedPropertyTokenizationGseCh captures enum value "gse_ch"
 	NestedPropertyTokenizationGseCh string = "gse_ch"
+
+	// NestedPropertyTokenizationGseChSearch captures enum value "gse_ch_search"
+	NestedPropertyTokenizationGseChSearch string = "gse_ch_search"
 )
 
 // prop value enum
