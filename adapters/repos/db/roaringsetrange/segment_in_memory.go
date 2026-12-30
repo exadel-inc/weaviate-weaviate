@@ -35,11 +35,15 @@ type SegmentInMemory struct {
 	logger       logrus.FieldLogger
 	allocChecker memwatch.AllocChecker // may be nil
 
-	bitmaps       rangeBitmaps
-	bitmapsLock   *entsync.ReadPreferringRWMutex
-	memtables     []*Memtable // flushed memtables, waiting to be merged into bitmaps
-	merging       bool        // mergeMemtables is running, guarded by memtablesLock
-	memtablesLock *sync.Mutex
+	bitmaps     rangeBitmaps
+	bitmapsLock *entsync.ReadPreferringRWMutex
+	memtables   []*Memtable // flushed memtables, waiting to be merged into bitmaps
+	merging     bool        // mergeMemtables is running, guarded by memtablesLock
+	// foldedTombstones is set once a merge carried deletions, so an index
+	// emptied by deletes can be told from one never populated. Guarded by
+	// bitmapsLock once published.
+	foldedTombstones bool
+	memtablesLock    *sync.Mutex
 
 	compactedAt     time.Time
 	compactInterval time.Duration
@@ -77,6 +81,7 @@ func (s *SegmentInMemory) MergeSegmentByCursor(cursor SegmentCursor) error {
 	}
 
 	if deletions := layer.Deletions; !deletions.IsEmpty() {
+		s.foldedTombstones = true
 		for key := range s.bitmaps {
 			s.bitmaps[key].AndNotConc(deletions, concurrency.SROAR_MERGE)
 		}
@@ -155,6 +160,7 @@ func (s *SegmentInMemory) mergePending() (pending int) {
 			continue
 		}
 		if deletions := nodes[0].Deletions; !deletions.IsEmpty() {
+			s.foldedTombstones = true
 			for key := range s.bitmaps {
 				s.bitmaps[key].AndNotConc(deletions, concurrency.SROAR_MERGE)
 			}
@@ -237,6 +243,22 @@ func (s *SegmentInMemory) IsUnpopulated() bool {
 	s.bitmapsLock.RLock()
 	defer s.bitmapsLock.RUnlock()
 
+	return s.isUnpopulated()
+}
+
+// IsNeverPopulated reports whether the rep is unpopulated and has never
+// folded a tombstone, i.e. it is empty without deletes explaining why. An
+// index whose rows were all deleted is unpopulated but not never-populated.
+// Locks as IsUnpopulated.
+func (s *SegmentInMemory) IsNeverPopulated() bool {
+	s.bitmapsLock.RLock()
+	defer s.bitmapsLock.RUnlock()
+
+	return !s.foldedTombstones && s.isUnpopulated()
+}
+
+// isUnpopulated must be called with bitmapsLock held.
+func (s *SegmentInMemory) isUnpopulated() bool {
 	if !s.bitmaps[0].IsEmpty() {
 		return false
 	}

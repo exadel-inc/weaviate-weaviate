@@ -356,16 +356,39 @@ func TestRoaringSetRangeDiskFallback(t *testing.T) {
 		assert.Zero(t, countLogLevel(hook, logrus.WarnLevel))
 	})
 
-	t.Run("mass-delete-emptied rep + disk segments: fallback, correct residual, WARN", func(t *testing.T) {
-		// Benign cause: mass-delete empties bitmaps[0] while disk tombstones
-		// remain and no restart occurred.
+	t.Run("all-deleted rep + disk segments: in-mem path, empty result, no WARN", func(t *testing.T) {
+		// mass-delete empties bitmaps[0] while disk segments remain; the rep
+		// folded the tombstones, so it is trustworthy and stays in memory.
 		logger, hook := test.NewNullLogger()
-		rep := newRangeableRepEmpty(logger)
+		rep := newRangeableRepPopulated(t, logger, value, 100)
+		mt := roaringsetrange.NewMemtable(logger)
+		mt.Delete(value, []uint64{100})
+		rep.MergeMemtableEventually(mt)
+		require.Eventually(t, rep.IsUnpopulated, time.Second, 5*time.Millisecond)
 		disk := []Segment{newRangeableDiskSegment(value, 200)}
 		b := newRangeableBucket(logger, true, false, rep, disk)
 
-		assert.Equal(t, []uint64{200}, readEqual(t, b, value))
-		assert.Equal(t, 1, countLogLevel(hook, logrus.WarnLevel))
+		assert.Empty(t, readEqual(t, b, value), "served from the rep, not disk")
+		assert.Zero(t, countLogLevel(hook, logrus.WarnLevel))
+	})
+
+	t.Run("all-deleted property survives a restart in memory, no WARN", func(t *testing.T) {
+		ctx := context.Background()
+		dir := t.TempDir()
+		b := createTestBucketRoaringSetRange(t, ctx, dir, true)
+		require.NoError(t, b.RoaringSetRangeAdd(value, 100))
+		require.NoError(t, b.FlushAndSwitch())
+		require.NoError(t, b.RoaringSetRangeRemove(value, 100))
+		require.NoError(t, b.FlushAndSwitch())
+		require.NoError(t, b.Shutdown(ctx))
+
+		b, hook := createTestBucketRoaringSetRangeWithHook(t, ctx, dir, true)
+		defer b.Shutdown(ctx)
+		require.Positive(t, b.disk.Len())
+		require.True(t, b.disk.roaringSetRangeSegmentInMemory.IsUnpopulated())
+
+		assert.Empty(t, readEqual(t, b, value))
+		assert.Zero(t, countLogLevel(hook, logrus.WarnLevel))
 	})
 
 	t.Run("WARN is deduplicated per bucket-open", func(t *testing.T) {
