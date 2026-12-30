@@ -46,7 +46,7 @@ type TokenizeRequest struct {
 
 	// The tokenization method to apply.
 	// Required: true
-	// Enum: [word lowercase whitespace field trigram gse kagome_kr kagome_ja gse_ch]
+	// Enum: [word lowercase whitespace field trigram gse kagome_kr kagome_ja gse_ch gse_ch_search]
 	Tokenization *string `json:"tokenization"`
 }
 

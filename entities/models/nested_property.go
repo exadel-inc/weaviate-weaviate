@@ -57,7 +57,7 @@ type NestedProperty struct {
 	TextAnalyzer *TextAnalyzerConfig `json:"textAnalyzer,omitempty"`
 
 	// tokenization
-	// Enum: [word lowercase whitespace field trigram gse kagome_kr kagome_ja gse_ch]
+	// Enum: [word lowercase whitespace field trigram gse kagome_kr kagome_ja gse_ch gse_ch_search]
 	Tokenization string `json:"tokenization,omitempty"`
 }
 
