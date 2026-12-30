@@ -19,6 +19,7 @@ import (
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/schema/crossref"
 	"github.com/weaviate/weaviate/entities/searchparams"
 	pb "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
@@ -52,6 +53,7 @@ func TestGRPCAggregateRequest(t *testing.T) {
 						NearText: &pb.NearTextSearch{
 							Query:     []string{"hello"},
 							Certainty: ptr(0.6),
+							MoveTo:    &pb.NearTextSearch_Move{Force: 0.5, Uuids: []string{UUID3}},
 						},
 					},
 				},
@@ -74,6 +76,12 @@ func TestGRPCAggregateRequest(t *testing.T) {
 					NearTextParams: &searchparams.NearTextParams{
 						Values:    []string{"hello"},
 						Certainty: 0.6,
+						MoveTo: searchparams.ExploreMove{
+							Force: 0.5,
+							Objects: []searchparams.ObjectMove{
+								{ID: UUID3, Beacon: crossref.NewLocalhost(mixedVectorsClass, UUID3).String()},
+							},
+						},
 					},
 					FusionAlgorithm: common_filters.HybridFusionDefault,
 				},

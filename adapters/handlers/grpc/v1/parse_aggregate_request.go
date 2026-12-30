@@ -340,8 +340,8 @@ func (p *AggregateParser) Aggregate(req *pb.AggregateRequest) (*aggregation.Para
 					Certainty:     nearTxt.Certainty,
 					Distance:      nearTxt.Distance,
 					WithDistance:  nearTxt.WithDistance,
-					MoveAwayFrom:  searchparams.ExploreMove{Force: nearTxt.MoveAwayFrom.Force, Values: nearTxt.MoveAwayFrom.Values},
-					MoveTo:        searchparams.ExploreMove{Force: nearTxt.MoveTo.Force, Values: nearTxt.MoveTo.Values},
+					MoveAwayFrom:  toSearchParamsMove(nearTxt.MoveAwayFrom),
+					MoveTo:        toSearchParamsMove(nearTxt.MoveTo),
 					TargetVectors: targetVectors,
 				}
 			}
