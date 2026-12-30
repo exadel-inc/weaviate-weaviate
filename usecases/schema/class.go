@@ -1353,7 +1353,7 @@ func (h *Handler) validatePropertyTokenization(tokenization string, propertyData
 					return fmt.Errorf("the GSE tokenizer is enabled but failed to load its dictionary; see the startup log")
 				}
 				return nil
-			case models.PropertyTokenizationGseCh:
+			case models.PropertyTokenizationGseCh, models.PropertyTokenizationGseChSearch:
 				if !entcfg.Enabled(os.Getenv("ENABLE_TOKENIZER_GSE_CH")) {
 					return fmt.Errorf("the Chinese tokenizer is not enabled; set 'ENABLE_TOKENIZER_GSE_CH' to 'true' to enable")
 				}

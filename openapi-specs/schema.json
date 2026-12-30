@@ -1307,7 +1307,8 @@
             "gse",
             "kagome_kr",
             "kagome_ja",
-            "gse_ch"
+            "gse_ch",
+            "gse_ch_search"
           ]
         },
         "analyzerConfig": {
@@ -2288,7 +2289,8 @@
             "gse",
             "kagome_kr",
             "kagome_ja",
-            "gse_ch"
+            "gse_ch",
+            "gse_ch_search"
           ]
         },
         "nestedProperties": {
@@ -2389,7 +2391,8 @@
             "gse",
             "kagome_kr",
             "kagome_ja",
-            "gse_ch"
+            "gse_ch",
+            "gse_ch_search"
           ]
         },
         "nestedProperties": {

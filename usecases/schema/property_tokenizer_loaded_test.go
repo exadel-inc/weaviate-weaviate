@@ -34,6 +34,7 @@ func Test_Validation_GseTokenizerMustBeLoaded(t *testing.T) {
 	}{
 		{models.PropertyTokenizationGse, "ENABLE_TOKENIZER_GSE", &tokenizer.UseGse, "the GSE tokenizer is enabled but failed to load its dictionary; see the startup log"},
 		{models.PropertyTokenizationGseCh, "ENABLE_TOKENIZER_GSE_CH", &tokenizer.UseGseCh, "the Chinese tokenizer is enabled but failed to load its dictionary; see the startup log"},
+		{models.PropertyTokenizationGseChSearch, "ENABLE_TOKENIZER_GSE_CH", &tokenizer.UseGseCh, "the Chinese tokenizer is enabled but failed to load its dictionary; see the startup log"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.tokenization, func(t *testing.T) {

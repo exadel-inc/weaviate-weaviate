@@ -3825,6 +3825,11 @@ func TestValidatePropertyProcessing_Tokenization(t *testing.T) {
 			expectError:  true,
 		},
 		{
+			name:         "gse_ch_search tokenization rejected",
+			tokenization: models.PropertyTokenizationGseChSearch,
+			expectError:  true,
+		},
+		{
 			name:         "unknown tokenization rejected",
 			tokenization: "unknown",
 			expectError:  true,
