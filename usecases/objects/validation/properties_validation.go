@@ -662,6 +662,24 @@ func (v *Validator) validateVectorWeights(in interface{}) (map[string]string, er
 	return out, nil
 }
 
+// arrayValueErr describes why elem is not a valid element of a typeName array.
+// Nested arrays get a dedicated message with the shape of the input, since
+// only one-dimensional arrays are supported.
+func arrayValueErr(typeName string, val, elem interface{}) error {
+	if _, ok := elem.([]interface{}); !ok {
+		return fmt.Errorf("invalid %s array value: %v", typeName, val)
+	}
+	var shape []int
+	for cur, ok := val.([]interface{}); ok; cur, ok = cur[0].([]interface{}) {
+		shape = append(shape, len(cur))
+		if len(cur) == 0 {
+			break
+		}
+	}
+	return fmt.Errorf("multi-dimensional %s arrays are not supported: got array of shape %v, "+
+		"but only arrays with one dimension can be stored", typeName, shape)
+}
+
 func stringArrayVal(val interface{}, typeName string) ([]string, error) {
 	typed, ok := val.([]interface{})
 	if !ok {
@@ -672,7 +690,7 @@ func stringArrayVal(val interface{}, typeName string) ([]string, error) {
 	for i := range typed {
 		sval, err := stringVal(typed[i])
 		if err != nil {
-			return nil, fmt.Errorf("invalid %s array value: %s", typeName, val)
+			return nil, arrayValueErr(typeName, val, typed[i])
 		}
 		data[i] = sval
 	}
@@ -690,7 +708,7 @@ func intArrayVal(val interface{}) ([]float64, error) {
 	for i := range typed {
 		ival, err := intVal(typed[i])
 		if err != nil {
-			return nil, fmt.Errorf("invalid integer array value: %s", val)
+			return nil, arrayValueErr("integer", val, typed[i])
 		}
 		data[i] = ival
 	}
@@ -701,14 +719,14 @@ func intArrayVal(val interface{}) ([]float64, error) {
 func numberArrayVal(val interface{}) ([]float64, error) {
 	typed, ok := val.([]interface{})
 	if !ok {
-		return nil, fmt.Errorf("not an integer array, but %T", val)
+		return nil, fmt.Errorf("not a number array, but %T", val)
 	}
 
 	data := make([]float64, len(typed))
 	for i := range typed {
 		nval, err := numberVal(typed[i])
 		if err != nil {
-			return nil, fmt.Errorf("invalid integer array value: %s", val)
+			return nil, arrayValueErr("number", val, typed[i])
 		}
 		data[i] = nval
 	}
@@ -726,7 +744,7 @@ func boolArrayVal(val interface{}) ([]bool, error) {
 	for i := range typed {
 		bval, err := boolVal(typed[i])
 		if err != nil {
-			return nil, fmt.Errorf("invalid boolean array value: %s", val)
+			return nil, arrayValueErr("boolean", val, typed[i])
 		}
 		data[i] = bval
 	}
@@ -744,7 +762,7 @@ func dateArrayVal(val interface{}) ([]time.Time, error) {
 	for i := range typed {
 		dval, err := dateVal(typed[i])
 		if err != nil {
-			return nil, fmt.Errorf("invalid date array value: %s", val)
+			return nil, arrayValueErr("date", val, typed[i])
 		}
 		data[i] = dval
 	}
@@ -762,7 +780,7 @@ func uuidArrayVal(val interface{}) ([]uuid.UUID, error) {
 	for i := range typed {
 		uval, err := uuidVal(typed[i])
 		if err != nil {
-			return nil, fmt.Errorf("invalid uuid array value: %s", val)
+			return nil, arrayValueErr("uuid", val, typed[i])
 		}
 		data[i] = uval
 	}
