@@ -1981,6 +1981,61 @@ func TestEnvironmentAuthentication(t *testing.T) {
 	}
 }
 
+func TestEnvironmentAPIKeyFiles(t *testing.T) {
+	writeFile := func(t *testing.T, contents string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "secret")
+		require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+		return path
+	}
+
+	t.Run("comma-separated env vars", func(t *testing.T) {
+		t.Setenv("AUTHENTICATION_APIKEY_ENABLED", "true")
+		t.Setenv("AUTHENTICATION_APIKEY_ALLOWED_KEYS", "key1,key2")
+		t.Setenv("AUTHENTICATION_APIKEY_USERS", "alice,bob")
+		conf := Config{}
+		require.NoError(t, FromEnv(&conf))
+
+		require.Equal(t, []string{"key1", "key2"}, conf.Authentication.APIKey.AllowedKeys)
+		require.Equal(t, []string{"alice", "bob"}, conf.Authentication.APIKey.Users)
+	})
+
+	t.Run("files with one entry per line, blank lines and whitespace ignored", func(t *testing.T) {
+		t.Setenv("AUTHENTICATION_APIKEY_ENABLED", "true")
+		t.Setenv("AUTHENTICATION_APIKEY_ALLOWED_KEYS_FILE", writeFile(t, " key1\r\n\nkey2,key3\n"))
+		t.Setenv("AUTHENTICATION_APIKEY_USERS_FILE", writeFile(t, "alice\nbob\ncarol"))
+		conf := Config{}
+		require.NoError(t, FromEnv(&conf))
+
+		require.Equal(t, []string{"key1", "key2", "key3"}, conf.Authentication.APIKey.AllowedKeys)
+		require.Equal(t, []string{"alice", "bob", "carol"}, conf.Authentication.APIKey.Users)
+	})
+
+	t.Run("both env var and file set is an error", func(t *testing.T) {
+		t.Setenv("AUTHENTICATION_APIKEY_ENABLED", "true")
+		t.Setenv("AUTHENTICATION_APIKEY_USERS", "alice")
+		t.Setenv("AUTHENTICATION_APIKEY_USERS_FILE", writeFile(t, "alice"))
+		err := FromEnv(&Config{})
+		require.ErrorContains(t, err, "AUTHENTICATION_APIKEY_USERS and AUTHENTICATION_APIKEY_USERS_FILE are mutually exclusive")
+	})
+
+	t.Run("unreadable file is an error that does not leak the path", func(t *testing.T) {
+		t.Setenv("AUTHENTICATION_APIKEY_ENABLED", "true")
+		missing := filepath.Join(t.TempDir(), "my-secret-key")
+		t.Setenv("AUTHENTICATION_APIKEY_ALLOWED_KEYS_FILE", missing)
+		err := FromEnv(&Config{})
+		require.ErrorContains(t, err, "cannot read AUTHENTICATION_APIKEY_ALLOWED_KEYS_FILE")
+		require.NotContains(t, err.Error(), "my-secret-key")
+	})
+
+	t.Run("files ignored when API key auth is disabled", func(t *testing.T) {
+		t.Setenv("AUTHENTICATION_APIKEY_ALLOWED_KEYS_FILE", writeFile(t, "key1"))
+		conf := Config{}
+		require.NoError(t, FromEnv(&conf))
+		require.Nil(t, conf.Authentication.APIKey.AllowedKeys)
+	})
+}
+
 func TestEnvironmentHNSWMaxLogSize(t *testing.T) {
 	factors := []struct {
 		name        string

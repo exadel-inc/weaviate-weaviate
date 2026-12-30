@@ -12,7 +12,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"regexp"
@@ -462,13 +464,19 @@ func FromEnv(config *Config) error {
 	if entcfg.Enabled(os.Getenv("AUTHENTICATION_APIKEY_ENABLED")) {
 		config.Authentication.APIKey.Enabled = true
 
-		if rawKeys, ok := os.LookupEnv("AUTHENTICATION_APIKEY_ALLOWED_KEYS"); ok {
-			keys := strings.Split(rawKeys, ",")
+		keys, ok, err := lookupListEnvOrFile("AUTHENTICATION_APIKEY_ALLOWED_KEYS")
+		if err != nil {
+			return err
+		}
+		if ok {
 			config.Authentication.APIKey.AllowedKeys = keys
 		}
 
-		if rawUsers, ok := os.LookupEnv("AUTHENTICATION_APIKEY_USERS"); ok {
-			users := strings.Split(rawUsers, ",")
+		users, ok, err := lookupListEnvOrFile("AUTHENTICATION_APIKEY_USERS")
+		if err != nil {
+			return err
+		}
+		if ok {
 			config.Authentication.APIKey.Users = users
 		}
 
@@ -2871,4 +2879,43 @@ func resolveSearchCap(envName string, fileValue, def int64) (int64, error) {
 		}
 	}
 	return resolved, nil
+}
+
+// lookupListEnvOrFile reads a comma-separated list from the env var name, or
+// from the file named by name+"_FILE", so that secrets such as API keys need
+// not be placed in the environment. The file holds one entry per line (commas
+// also separate entries); surrounding whitespace and empty entries are
+// ignored. Setting both variables is an error, as is an unreadable file. The
+// path is kept out of the error in case a secret was pasted in its place.
+func lookupListEnvOrFile(name string) ([]string, bool, error) {
+	fileVar := name + "_FILE"
+	raw, ok := os.LookupEnv(name)
+	path := os.Getenv(fileVar)
+	if path == "" {
+		if !ok {
+			return nil, false, nil
+		}
+		return strings.Split(raw, ","), true, nil
+	}
+	if raw != "" {
+		return nil, false, fmt.Errorf("%s and %s are mutually exclusive; set only one", name, fileVar)
+	}
+
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			err = pathErr.Err
+		}
+		return nil, false, fmt.Errorf("cannot read %s: %w", fileVar, err)
+	}
+	var entries []string
+	for _, entry := range strings.FieldsFunc(string(contents), func(r rune) bool {
+		return r == ',' || r == '\n' || r == '\r'
+	}) {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			entries = append(entries, entry)
+		}
+	}
+	return entries, true, nil
 }
