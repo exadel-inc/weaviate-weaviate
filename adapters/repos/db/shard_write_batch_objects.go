@@ -472,8 +472,8 @@ func (ob *objectsBatcher) setErrorAtIndex(err error, index int) {
 // the ctx error
 func (ob *objectsBatcher) checkContext(ctx context.Context) bool {
 	if err := ctx.Err(); err != nil {
-		for i, err := range ob.errs {
-			if err == nil {
+		for i, objErr := range ob.errs {
+			if objErr != nil {
 				// already has an error, ignore
 				continue
 			}
