@@ -692,6 +692,30 @@ func TestBatchObjectsFromProtoMalformedInput(t *testing.T) {
 			}},
 		},
 		{
+			name: "vector_bytes containing NaN",
+			obj:  &pb.BatchObject{VectorBytes: byteVector([]float32{float32(math.NaN()), 0.5})},
+		},
+		{
+			name: "vector_bytes containing +Inf",
+			obj:  &pb.BatchObject{VectorBytes: byteVector([]float32{0.5, float32(math.Inf(1))})},
+		},
+		{
+			name: "float vector containing -Inf",
+			obj:  &pb.BatchObject{Vector: []float32{float32(math.Inf(-1)), 0.5}},
+		},
+		{
+			name: "single named vector containing NaN",
+			obj: &pb.BatchObject{Vectors: []*pb.Vectors{
+				{Name: "v", VectorBytes: byteVector([]float32{0.5, float32(math.NaN())})},
+			}},
+		},
+		{
+			name: "multi vector containing +Inf",
+			obj: &pb.BatchObject{Vectors: []*pb.Vectors{
+				{Name: "v", Type: pb.Vectors_VECTOR_TYPE_MULTI_FP32, VectorBytes: byteVectorMulti([][]float32{{1, 2}, {3, float32(math.Inf(1))}})},
+			}},
+		},
+		{
 			name: "number array values_bytes of 9 bytes",
 			obj: &pb.BatchObject{Properties: &pb.BatchObject_Properties{
 				NumberArrayProperties: []*pb.NumberArrayProperties{badNumbers},

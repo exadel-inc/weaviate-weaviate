@@ -13,6 +13,7 @@ package batch
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/go-openapi/strfmt"
 	"github.com/google/uuid"
@@ -112,6 +113,10 @@ objects:
 		} else if len(obj.Vector) > 0 {
 			vector = obj.Vector
 		}
+		if err := checkFinite(vector); err != nil {
+			objectErrors[i] = fmt.Errorf("vector: %w", err)
+			continue
+		}
 
 		var vectors models.Vectors = nil
 		if len(obj.Vectors) > 0 {
@@ -125,12 +130,22 @@ objects:
 						objectErrors[i] = fmt.Errorf("vector %q: %w", vec.Name, err)
 						continue objects
 					}
+					if err := checkFinite(single); err != nil {
+						objectErrors[i] = fmt.Errorf("vector %q: %w", vec.Name, err)
+						continue objects
+					}
 					parsedVectors[vec.Name] = single
 				case *pb.Vectors_VECTOR_TYPE_MULTI_FP32.Enum():
 					out, err := byteops.Fp32SliceOfSlicesFromBytes(vec.VectorBytes)
 					if err != nil {
 						objectErrors[i] = fmt.Errorf("vector %q: %w", vec.Name, err)
 						continue objects
+					}
+					for _, single := range out {
+						if err := checkFinite(single); err != nil {
+							objectErrors[i] = fmt.Errorf("vector %q: %w", vec.Name, err)
+							continue objects
+						}
 					}
 					parsedMultiVectors[vec.Name] = out
 				default:
@@ -158,6 +173,17 @@ objects:
 		insertCounter += 1
 	}
 	return objs[:insertCounter], objOriginalIndex, objectErrors
+}
+
+// checkFinite rejects NaN and ±Inf values, which corrupt distance calculations
+// in the vector index once stored.
+func checkFinite(vector []float32) error {
+	for j, v := range vector {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			return fmt.Errorf("value at index %d is %v, vectors must contain only finite numbers", j, v)
+		}
+	}
+	return nil
 }
 
 func extractSingleRefTarget(class *models.Class, properties []*pb.BatchObject_SingleTargetRefProps, props map[string]interface{}) error {
