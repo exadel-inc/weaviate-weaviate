@@ -982,6 +982,17 @@ func TestValidator_ValuesCasting(t *testing.T) {
 			},
 
 			{
+				// outside the range of nanoseconds since the Unix epoch
+				value:         "9999-02-01T00:00:00Z",
+				expectedValue: time.Time{},
+				expectedErr:   true,
+			},
+			{
+				value:         "1000-01-01T00:00:00Z",
+				expectedValue: time.Time{},
+				expectedErr:   true,
+			},
+			{
 				value:         float64(123),
 				expectedValue: time.Time{},
 				expectedErr:   true,

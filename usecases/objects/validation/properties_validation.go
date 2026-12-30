@@ -408,6 +408,12 @@ func boolVal(val interface{}) (bool, error) {
 func dateVal(val interface{}) (time.Time, error) {
 	if dateStr, ok := val.(string); ok {
 		if date, err := time.Parse(time.RFC3339, dateStr); err == nil {
+			// dates are indexed as nanoseconds since the Unix epoch, which only
+			// holds dates from 1677-09-21 to 2262-04-11
+			if !time.Unix(0, date.UnixNano()).Equal(date) {
+				return time.Time{}, fmt.Errorf("date '%s' is out of the supported range "+
+					"(1677-09-21 to 2262-04-11)", dateStr)
+			}
 			return date, nil
 		}
 	}

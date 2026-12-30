@@ -654,6 +654,17 @@ func TestAnalyzeObject(t *testing.T) {
 		})
 	})
 
+	t.Run("rejects dates the nanosecond encoding cannot hold", func(t *testing.T) {
+		props := []*models.Property{{Name: "pub_date", DataType: schema.DataTypeDate.PropString()}}
+		for _, date := range []any{
+			time.Date(9999, 2, 1, 0, 0, 0, 0, time.UTC),
+			"1000-01-01T00:00:00Z",
+		} {
+			_, _, err := a.Object(map[string]any{"pub_date": date}, props, strfmt.UUID(uuid.NewString()))
+			require.ErrorContains(t, err, "out of the supported range")
+		}
+	})
+
 	t.Run("when objects are indexed by timestamps", func(t *testing.T) {
 		sch := map[string]interface{}{
 			"description":         "pretty ok if you ask me",
