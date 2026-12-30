@@ -45,7 +45,7 @@ func TestExtractGroupByValues(t *testing.T) {
 		{
 			name:     "nil value",
 			input:    nil,
-			expected: []string{},
+			expected: []string{""},
 		},
 		{
 			name:     "string array",
@@ -55,7 +55,7 @@ func TestExtractGroupByValues(t *testing.T) {
 		{
 			name:     "empty string array",
 			input:    []string{},
-			expected: []string{},
+			expected: []string{""},
 		},
 		{
 			name:     "interface array with strings",
@@ -65,7 +65,7 @@ func TestExtractGroupByValues(t *testing.T) {
 		{
 			name:     "empty interface array",
 			input:    []interface{}{},
-			expected: []string{},
+			expected: []string{""},
 		},
 		{
 			name:     "integer value (skipped)",
@@ -346,6 +346,33 @@ func TestExplorerGroupSearchResults(t *testing.T) {
 
 		// Should have only 2 groups due to limit
 		assert.Len(t, grouped, 2)
+	})
+
+	t.Run("null or missing property goes to empty-string group", func(t *testing.T) {
+		results := search.Results{
+			createSearchResult("obj1", map[string]interface{}{"category": "a"}, 0.1),
+			createSearchResult("obj2", map[string]interface{}{"category": "b"}, 0.2),
+			createSearchResult("obj3", map[string]interface{}{}, 0.3),
+			createSearchResult("obj4", map[string]interface{}{"category": nil}, 0.4),
+			createSearchResult("obj5", map[string]interface{}{"category": []string{}}, 0.5),
+		}
+
+		groupBy := &searchparams.GroupBy{
+			Property:        "category",
+			Groups:          5,
+			ObjectsPerGroup: 5,
+		}
+
+		grouped, err := explorer.groupSearchResults(ctx, results, groupBy)
+		require.NoError(t, err)
+		require.Len(t, grouped, 3)
+
+		groupValues := make(map[string]int)
+		for _, result := range grouped {
+			group := result.AdditionalProperties["group"].(*additional.Group)
+			groupValues[group.GroupedBy.Value] = group.Count
+		}
+		assert.Equal(t, map[string]int{"a": 1, "b": 1, "": 3}, groupValues)
 	})
 
 	t.Run("skip non-string properties", func(t *testing.T) {
