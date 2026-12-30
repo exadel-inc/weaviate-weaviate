@@ -508,6 +508,28 @@ func TestMultiGet(t *testing.T) {
 	}
 }
 
+// A multi-tenant source can reference a collection without multi-tenancy, so a
+// lookup with the source's tenant reads that collection without one.
+func TestMultiGetWithTenantReadsCollectionsWithoutMultiTenancy(t *testing.T) {
+	id := strfmt.UUID("5a9e1c2b-0d3f-4e6a-9b8c-7d1e2f3a4b5c")
+	logger, _ := test.NewNullLogger()
+	db := &DB{logger: logger, indices: map[string]*Index{}}
+	db.indices[indexID("Plain")] = objectsByIDTestIndex(t, "Plain", false, id)
+	db.indices[indexID("Tenanted")] = objectsByIDTestIndex(t, "Tenanted", true, id)
+
+	res, err := db.MultiGet(t.Context(), []multi.Identifier{
+		{ID: string(id), ClassName: "Plain"},
+		{ID: string(id), ClassName: "Tenanted"},
+	}, additional.Properties{}, "foo-tenant")
+	require.NoError(t, err)
+	require.Len(t, res, 2)
+	assert.Equal(t, id, res[0].ID)
+	assert.Equal(t, "Plain", res[0].ClassName)
+	assert.Empty(t, res[0].Tenant)
+	assert.Equal(t, id, res[1].ID)
+	assert.Equal(t, "Tenanted", res[1].ClassName)
+}
+
 // withoutClass is the local schema after a delete took the class out, before the drop.
 type withoutClass struct{ schemaUC.SchemaGetter }
 
