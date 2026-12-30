@@ -12,7 +12,9 @@
 package lsmkv
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,8 +25,11 @@ import (
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/segmentindex"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/diskio"
+	"github.com/weaviate/weaviate/entities/lsmkv"
 )
 
 func TestSegment_StripTmpExtensions(t *testing.T) {
@@ -304,4 +309,73 @@ func createSegmentFilesUsingBucket(t *testing.T, ctx context.Context, logger log
 
 	err = diskio.Fsync(path)
 	require.NoError(t, err)
+}
+
+// A segment whose header does not fit its file must fail to open with
+// ErrCorruptIndex, not by a slice panic that newSegment's recover turns into
+// an anonymous error.
+func TestSegment_HeaderPastEndOfFileFailsToOpen(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+
+	header := func(h segmentindex.Header, tail ...uint64) []byte {
+		var buf bytes.Buffer
+		_, err := h.WriteTo(&buf)
+		require.NoError(t, err)
+		out := buf.Bytes()
+		for _, v := range tail {
+			out = binary.LittleEndian.AppendUint64(out, v)
+		}
+		return out
+	}
+
+	tests := []struct {
+		name     string
+		contents func() []byte
+	}{
+		{
+			name:     "shorter than the header",
+			contents: func() []byte { return []byte{0x00, 0x01} },
+		},
+		{
+			name: "inverted header past the file",
+			contents: func() []byte {
+				return append(header(segmentindex.Header{
+					Strategy:   segmentindex.StrategyInverted,
+					IndexStart: segmentindex.HeaderSize + 2,
+				}), 0x00, 0x00)
+			},
+		},
+		{
+			name: "secondary index offsets past the file",
+			contents: func() []byte {
+				return header(segmentindex.Header{
+					Strategy:         segmentindex.StrategyReplace,
+					SecondaryIndices: 2,
+					IndexStart:       segmentindex.HeaderSize,
+				}, segmentindex.HeaderSize+16)
+			},
+		},
+		{
+			name: "secondary index offset past the file",
+			contents: func() []byte {
+				return header(segmentindex.Header{
+					Strategy:         segmentindex.StrategyReplace,
+					SecondaryIndices: 1,
+					IndexStart:       segmentindex.HeaderSize,
+				}, 1000)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "segment-1234567890.db")
+			require.NoError(t, os.WriteFile(path, tt.contents(), 0o644))
+
+			_, err := newSegment(path, logger, nil, nil, segmentConfig{})
+			require.Error(t, err)
+			require.ErrorIs(t, err, lsmkv.ErrCorruptIndex)
+			require.NotContains(t, err.Error(), "unexpected error loading segment")
+		})
+	}
 }

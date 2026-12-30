@@ -331,6 +331,10 @@ func newSegment(path string, logger logrus.FieldLogger, metrics *Metrics,
 		readFromMemory = true
 		useBloomFilter = false
 	}
+	if len(contents) < segmentindex.HeaderSize {
+		return nil, fmt.Errorf("%w: segment of %d bytes is shorter than its %d-byte header",
+			lsmkv.ErrCorruptIndex, len(contents), segmentindex.HeaderSize)
+	}
 	header, err := segmentindex.ParseHeader(contents[:segmentindex.HeaderSize])
 	if err != nil {
 		return nil, fmt.Errorf("parse header: %w", err)
@@ -377,6 +381,10 @@ func newSegment(path string, logger logrus.FieldLogger, metrics *Metrics,
 
 	var invertedHeader *segmentindex.HeaderInverted
 	if header.Strategy == segmentindex.StrategyInverted {
+		if header.IndexStart < segmentindex.HeaderSize+segmentindex.HeaderInvertedSize {
+			return nil, fmt.Errorf("%w: index starts at %d, inside the inverted header",
+				lsmkv.ErrCorruptIndex, header.IndexStart)
+		}
 		invertedHeader, err = segmentindex.LoadHeaderInverted(contents[segmentindex.HeaderSize : segmentindex.HeaderSize+segmentindex.HeaderInvertedSize])
 		if err != nil {
 			return nil, errors.Wrap(err, "load inverted header")
