@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/usecases/byteops"
 )
 
@@ -66,8 +67,7 @@ func (h *Header) PrimaryIndex(source []byte) ([]byte, error) {
 		return source[h.IndexStart:], nil
 	}
 
-	offsets, err := h.parseSecondaryIndexOffsets(
-		source[h.IndexStart:h.secondaryIndexOffsetsEnd()])
+	offsets, err := h.parseSecondaryIndexOffsets(source)
 	if err != nil {
 		return nil, err
 	}
@@ -81,12 +81,31 @@ func (h *Header) secondaryIndexOffsetsEnd() uint64 {
 	return h.IndexStart + (uint64(h.SecondaryIndices) * 8)
 }
 
+// parseSecondaryIndexOffsets reads the offsets table that starts at IndexStart
+// in source. A corrupt header can place the table, or the indices it points
+// to, outside source; both are reported instead of panicking on the slice.
 func (h *Header) parseSecondaryIndexOffsets(source []byte) ([]uint64, error) {
-	r := bufio.NewReader(bytes.NewReader(source))
+	end := h.secondaryIndexOffsetsEnd()
+	if h.IndexStart > end || end > uint64(len(source)) {
+		return nil, fmt.Errorf("%w: %d secondary index offsets at %d end past the segment (%d bytes)",
+			lsmkv.ErrCorruptIndex, h.SecondaryIndices, h.IndexStart, len(source))
+	}
+
+	r := bufio.NewReader(bytes.NewReader(source[h.IndexStart:end]))
 
 	offsets := make([]uint64, h.SecondaryIndices)
 	if err := binary.Read(r, binary.LittleEndian, &offsets); err != nil {
 		return nil, err
+	}
+
+	// each index begins where the previous one ends, so they must ascend
+	prev := end
+	for i, offset := range offsets {
+		if offset < prev || offset > uint64(len(source)) {
+			return nil, fmt.Errorf("%w: secondary index %d starts at %d, outside [%d,%d]",
+				lsmkv.ErrCorruptIndex, i, offset, prev, len(source))
+		}
+		prev = offset
 	}
 
 	return offsets, nil
@@ -98,8 +117,7 @@ func (h *Header) SecondaryIndex(source []byte, indexID uint16) ([]byte, error) {
 			indexID, h.SecondaryIndices)
 	}
 
-	offsets, err := h.parseSecondaryIndexOffsets(
-		source[h.IndexStart:h.secondaryIndexOffsetsEnd()])
+	offsets, err := h.parseSecondaryIndexOffsets(source)
 	if err != nil {
 		return nil, err
 	}
